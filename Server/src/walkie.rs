@@ -467,7 +467,8 @@ pub async fn post_message(
     {
         let mut boxes = state.walkie.boxes();
         let Some(entry) = boxes.get_mut(&id) else { return Err(ApiError::NotFound("mailbox")) };
-        if entry.pending + entry.in_flight >= state.walkie.config.max_pending || entry.in_flight >= MAX_UPLOADS_PER_BOX {
+        if entry.pending + entry.in_flight >= state.walkie.config.max_pending || entry.in_flight >= MAX_UPLOADS_PER_BOX
+        {
             return Err(ApiError::TooManyRequests(60));
         }
         entry.in_flight += 1;
