@@ -1,0 +1,13 @@
+{
+  "output": "../../../../../releases/0.18.0/notchcast.jpg",
+  "size": [1920, 1080],
+  "layers": [
+    {"image": "palette.png", "width": 2.1, "corner": 0.04, "underglow": 0.55}
+  ],
+  "focus": [-0.45, 0.42],
+  "look": [0.0, 0.0],
+  "camera": {"tilt": 55, "yaw": -22, "distance": 5.4, "lens": 70},
+  "fstop": 0.8,
+  "samples": 128,
+  "accent": "#FF6363"
+}
