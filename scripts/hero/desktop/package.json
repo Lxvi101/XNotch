@@ -1,0 +1,9 @@
+{
+  "name": "xnotch-hero-desktop",
+  "private": true,
+  "type": "module",
+  "description": "Renders the macOS desktop template behind release-notes heroes.",
+  "dependencies": {
+    "playwright-core": "1.64.1"
+  }
+}

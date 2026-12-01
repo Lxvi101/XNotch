@@ -1,0 +1,142 @@
+<!doctype html>
+<!--
+  A macOS desktop at a 16-inch MacBook Pro's 1728 x 1117 points, rebuilt from the
+  real thing so release-notes heroes can show XNotch where it lives. render_desktop.mjs
+  calls setup(spec) and captures it at 3x. Everything comes from the spec: wallpaper,
+  the front app and its menus, the clock, the Dock's apps, windows, and XNotch's own
+  UI (items), so changing a picture means editing JSON, not this file.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --menubar: 37px;
+    --notch-width: 196px;
+    --menu-text: rgba(255, 255, 255, 0.96);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1728px; height: 1117px; overflow: hidden; background: #000; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    position: relative;
+  }
+  #wallpaper { position: absolute; inset: 0; background: #1b1530 center / cover no-repeat; }
+
+  /* The menu bar: no fill of its own, a soft shade so white text reads on any wallpaper. */
+  #menubar {
+    position: absolute; left: 0; right: 0; top: 0; height: var(--menubar);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px 0 18px;
+    background: linear-gradient(rgba(0, 0, 0, 0.32), rgba(0, 0, 0, 0.12));
+    color: var(--menu-text); font-size: 13.5px; letter-spacing: -0.08px;
+    text-shadow: 0 0 6px rgba(0, 0, 0, 0.25);
+  }
+  .menus, .status { display: flex; align-items: center; height: 100%; }
+  .menus span { padding: 0 9.5px; }
+  .menus .apple { padding: 0 13px 0 4px; display: flex; }
+  .menus .app { font-weight: 700; }
+  .status > * { margin-left: 15px; display: flex; align-items: center; }
+  .status svg { display: block; }
+  .clock { font-variant-numeric: tabular-nums; }
+
+  /* The notch, as drawn on the panel (the device model has its own). */
+  #notch {
+    position: absolute; top: 0; left: 50%; width: var(--notch-width); height: var(--menubar);
+    transform: translateX(-50%); background: #000;
+    border-radius: 0 0 11px 11px;
+  }
+  #notch::before, #notch::after {
+    content: ""; position: absolute; top: 0; width: 8px; height: 8px;
+    background: radial-gradient(circle at 0 100%, transparent 7.5px, #000 8px);
+  }
+  #notch::before { left: -8px; transform: scaleX(-1); }
+  #notch::after { right: -8px; }
+
+  /* Windows: an image of an app in a window frame, with the system's shadow. */
+  .window {
+    position: absolute; border-radius: 12px; overflow: hidden;
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+                0 22px 70px rgba(0, 0, 0, 0.55), 0 8px 20px rgba(0, 0, 0, 0.3);
+  }
+  .window img { display: block; width: 100%; }
+
+  /* The Dock: a glass shelf of app icons. */
+  #dock {
+    position: absolute; bottom: 6px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 4px; padding: 7px 8px;
+    border-radius: 24px;
+    background: rgba(255, 255, 255, 0.16);
+    -webkit-backdrop-filter: blur(30px) saturate(1.6); backdrop-filter: blur(30px) saturate(1.6);
+    box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.28) inset, 0 0 0 0.5px rgba(0, 0, 0, 0.35), 0 10px 40px rgba(0, 0, 0, 0.3);
+  }
+  #dock img { width: 58px; height: 58px; display: block; }
+  #dock .gap { width: 1px; height: 50px; background: rgba(255, 255, 255, 0.25); margin: 0 6px; }
+  #dock .running { position: relative; }
+  #dock .running::after {
+    content: ""; position: absolute; left: 50%; bottom: -5px; width: 4px; height: 4px; margin-left: -2px;
+    border-radius: 50%; background: rgba(255, 255, 255, 0.75);
+  }
+
+  /* XNotch's own UI, placed by its top centre; `radius` (CSS) trims a screenshot's corners. */
+  .item { position: absolute; transform: translateX(-50%); }
+  .item img { display: block; width: 100%; }
+</style>
+</head>
+<body>
+<div id="wallpaper"></div>
+<div id="windows"></div>
+<div id="menubar">
+  <div class="menus" id="menus"></div>
+  <div class="status" id="status"></div>
+</div>
+<div id="notch"></div>
+<div id="dock"></div>
+<div id="items"></div>
+<script>
+const icons = {
+  apple: '<svg width="15" height="18" viewBox="0 0 15 18"><path fill="currentColor" d="M12.3 9.6c0-2.2 1.8-3.2 1.9-3.3-1-1.5-2.6-1.7-3.2-1.7-1.4-.1-2.6.8-3.3.8-.7 0-1.7-.8-2.8-.8C3.4 4.6 2 5.5 1.3 6.9c-1.6 2.7-.4 6.8 1.1 9 .8 1.1 1.6 2.3 2.8 2.2 1.1 0 1.5-.7 2.9-.7s1.7.7 2.9.7c1.2 0 2-1.1 2.7-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.6-1-2.6-3.7zM10.1 3c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.6 1.4-.6.7-1.1 1.7-1 2.8 1 .1 2-.5 2.7-1.3z"/></svg>',
+  battery: '<svg width="27" height="13" viewBox="0 0 27 13"><rect x="0.6" y="0.6" width="23" height="11.8" rx="3.6" fill="none" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.1"/><rect x="2.4" y="2.4" width="17" height="8.2" rx="2" fill="currentColor"/><path d="M25 4.4v4.2c.9-.3 1.5-1.1 1.5-2.1s-.6-1.8-1.5-2.1z" fill="currentColor" fill-opacity="0.45"/></svg>',
+  wifi: '<svg width="17" height="13" viewBox="0 0 17 13"><path fill="currentColor" d="M8.5 2.6c2.3 0 4.4.9 6 2.4.2.2.5.2.7 0l1-1c.2-.2.2-.5 0-.7C14.2 1.3 11.5.1 8.5.1S2.8 1.3.8 3.3c-.2.2-.2.5 0 .7l1 1c.2.2.5.2.7 0 1.6-1.5 3.7-2.4 6-2.4zm0 3.6c1.3 0 2.5.5 3.4 1.3.2.2.5.2.7 0l1-1c.2-.2.2-.5 0-.7-1.4-1.3-3.2-2.1-5.1-2.1s-3.7.8-5.1 2.1c-.2.2-.2.5 0 .7l1 1c.2.2.5.2.7 0 .9-.8 2.1-1.3 3.4-1.3zm2.2 2.6c.2-.2.2-.5 0-.7-.6-.5-1.4-.8-2.2-.8s-1.6.3-2.2.8c-.2.2-.2.5 0 .7l1.8 1.8c.2.2.5.2.7 0l1.9-1.8z"/></svg>',
+  search: '<svg width="15" height="15" viewBox="0 0 15 15"><circle cx="6" cy="6" r="4.9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.6 9.6l4.2 4.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  control: '<svg width="17" height="15" viewBox="0 0 17 15"><rect x="0.8" y="0.8" width="15.4" height="5.6" rx="2.8" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="12.6" cy="3.6" r="1.8" fill="currentColor"/><rect x="0.8" y="8.6" width="15.4" height="5.6" rx="2.8" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="4.4" cy="11.4" r="1.8" fill="currentColor"/></svg>',
+};
+
+function setup(spec) {
+  const root = document.documentElement.style;
+  if (spec.menubarHeight) root.setProperty("--menubar", spec.menubarHeight + "px");
+  const wallpaper = document.getElementById("wallpaper");
+  if (spec.wallpaper) wallpaper.style.backgroundImage = `url("${spec.wallpaper}")`;
+  // Darkens a busy wallpaper so XNotch stays the subject (0 = as it is, 1 = black).
+  if (spec.wallpaperDim) wallpaper.style.filter = `brightness(${1 - spec.wallpaperDim})`;
+  document.getElementById("notch").style.display = spec.notch === false ? "none" : "block";
+
+  const menus = document.getElementById("menus");
+  menus.innerHTML = `<span class="apple">${icons.apple}</span><span class="app">${spec.app || "Finder"}</span>` +
+    (spec.menus || ["File", "Edit", "View", "Go", "Window", "Help"]).map((m) => `<span>${m}</span>`).join("");
+
+  const status = document.getElementById("status");
+  const extras = (spec.statusItems || []).map((src) => `<img src="${src}" style="height:22px">`).join("");
+  status.innerHTML = extras + `<span>${icons.battery}</span><span>${icons.wifi}</span><span>${icons.search}</span>` +
+    `<span>${icons.control}</span><span class="clock">${spec.clock || "Tue 2 Dec  9:41"}</span>`;
+
+  const dock = document.getElementById("dock");
+  if (spec.dock === false) dock.style.display = "none";
+  else dock.innerHTML = (spec.dock || []).map((app) =>
+    app === "|" ? '<div class="gap"></div>'
+               : `<div class="${app.running ? "running" : ""}"><img src="${app.icon || app}"></div>`).join("");
+
+  document.getElementById("windows").innerHTML = (spec.windows || []).map((w) =>
+    `<div class="window" style="left:${w.x}px;top:${w.y}px;width:${w.width}px"><img src="${w.image}"></div>`).join("");
+
+  document.getElementById("items").innerHTML = (spec.items || []).map((item) =>
+    `<div class="item" style="left:${item.x * 1728}px;top:${item.y * 1117}px;width:${item.width}px;` +
+    `${item.shadow ? "filter:drop-shadow(0 18px 40px rgba(0,0,0,.45));" : ""}">` +
+    `<img src="${item.image}" style="border-radius:${item.radius || 0};"></div>`).join("");
+
+  return Promise.all([...document.images].map((img) => img.decode().catch(() => {})));
+}
+</script>
+</body>
+</html>

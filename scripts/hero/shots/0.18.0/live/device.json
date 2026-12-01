@@ -1,0 +1,59 @@
+{
+  "output": "../../../../../releases/0.18.0/live.jpg",
+  "device": "macbook-pro-16",
+  "screen": {
+    "desktop": {
+      "wallpaper": "/System/Library/Desktop Pictures/Mac Purple.heic",
+      "app": "Finder",
+      "clock": "Tue 2 Dec  9:41",
+      "dock": [
+        "Finder",
+        "Safari",
+        "Messages",
+        "Mail",
+        "Notes",
+        "Music",
+        "Calendar",
+        "System Settings"
+      ],
+      "items": [
+        {
+          "image": "notch.png",
+          "x": 0.5,
+          "y": 0,
+          "width": 427.7,
+          "radius": "0 0 90px 90px"
+        }
+      ],
+      "wallpaperDim": 0.3,
+      "scale": 4,
+      "menus": [
+        "File",
+        "Edit",
+        "View"
+      ]
+    }
+  },
+  "focus": [
+    0.46,
+    0.1
+  ],
+  "look": [
+    0.5,
+    0.15
+  ],
+  "camera": {
+    "yaw": 28,
+    "pitch": 6,
+    "distance": 44,
+    "lens": 85,
+    "roll": 2
+  },
+  "fstop": 0.12,
+  "brightness": 1.0,
+  "key_at": [
+    -45,
+    -15,
+    70
+  ]
+}

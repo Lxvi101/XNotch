@@ -1,0 +1,53 @@
+{
+  "output": "../../../../../releases/0.18.0/notchcast.jpg",
+  "device": "macbook-pro-16",
+  "screen": {
+    "desktop": {
+      "wallpaper": "/System/Library/Desktop Pictures/Sonoma.heic#dark",
+      "app": "Notchcast",
+      "menus": [
+        "File",
+        "Edit"
+      ],
+      "clock": "Tue 2 Dec  9:41",
+      "dock": [
+        "Finder",
+        "Safari",
+        "Messages",
+        "Mail",
+        "Notes",
+        "Music",
+        "Calendar",
+        "System Settings"
+      ],
+      "items": [
+        {
+          "image": "palette-flat.png",
+          "x": 0.5,
+          "y": 0.2,
+          "width": 700,
+          "radius": "26px",
+          "shadow": true
+        }
+      ],
+      "scale": 4
+    }
+  },
+  "focus": [
+    0.42,
+    0.26
+  ],
+  "look": [
+    0.48,
+    0.33
+  ],
+  "camera": {
+    "yaw": -28,
+    "pitch": 6,
+    "distance": 52,
+    "lens": 85,
+    "roll": -2
+  },
+  "fstop": 0.12,
+  "brightness": 1.0
+}

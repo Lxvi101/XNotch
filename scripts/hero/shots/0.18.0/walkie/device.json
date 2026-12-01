@@ -1,0 +1,48 @@
+{
+  "output": "../../../../../releases/0.18.0/walkie.jpg",
+  "device": "macbook-pro-16",
+  "screen": {
+    "desktop": {
+      "wallpaper": "/System/Library/Desktop Pictures/Sonoma.heic#dark",
+      "app": "Finder",
+      "clock": "Tue 2 Dec  9:41",
+      "dock": [
+        "Finder",
+        "Safari",
+        "Messages",
+        "Mail",
+        "Notes",
+        "Music",
+        "Calendar",
+        "System Settings"
+      ],
+      "items": [
+        {
+          "image": "chat.png",
+          "x": 0.5,
+          "y": 0,
+          "width": 427.7,
+          "radius": "0 0 90px 90px"
+        }
+      ],
+      "scale": 4
+    }
+  },
+  "focus": [
+    0.53,
+    0.12
+  ],
+  "look": [
+    0.51,
+    0.16
+  ],
+  "camera": {
+    "yaw": -30,
+    "pitch": 6,
+    "distance": 44,
+    "lens": 85,
+    "roll": -2
+  },
+  "fstop": 0.12,
+  "brightness": 1.0
+}

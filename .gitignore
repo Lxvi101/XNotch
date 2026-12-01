@@ -19,3 +19,6 @@ __pycache__/
 
 # Built from the commit in Extensions/Notchcast/notchcast.pin by its prepare.sh.
 /Extensions/Notchcast/Resources/
+
+# Installed by scripts/hero/desktop (npm install --ignore-scripts).
+/scripts/hero/desktop/node_modules/
