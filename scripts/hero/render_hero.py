@@ -1,5 +1,6 @@
-"""Render a release-notes hero: UI on frosted-glass slabs in a dark studio, a tilted
-camera, real depth of field and a soft glow.
+"""Render a release-notes hero in 2.5D: flat UI cards on a dark canvas, seen through
+a tilted camera with very shallow depth of field, finished like film (bloom,
+vignette, a touch of colour fringing and grain).
 
 Run headless (one render at a time on this Mac):
 
@@ -12,26 +13,22 @@ The shot file (paths relative to it):
       "size": [1920, 1080],
       "layers": [
         {"image": "conversation.png", "width": 2.0},
-        {"image": "status.png", "width": 0.9, "at": [0.95, -0.45], "lift": 0.18}
+        {"image": "status.png", "width": 0.9, "at": [0.95, -0.45], "lift": 0.12}
       ],
       "focus": [0.3, -0.1],
       "look": [0.0, 0.0],
-      "camera": {"tilt": 58, "yaw": -24, "distance": 3.4, "lens": 55},
-      "fstop": 1.6,
-      "accent": "#6E5BFF",
-      "animate": {"seconds": 4, "yaw": 6, "dolly": 0.25}
+      "camera": {"tilt": 52, "yaw": -24, "roll": -6, "distance": 3.0, "lens": 50},
+      "fstop": 0.9,
+      "accent": "#6E5BFF"
     }
 
-Layers lie flat, centred on `at` (x, y on the floor, in the units of `width`), raised
-by `lift`. The camera looks at `look` (default: `focus`) from `tilt` degrees off
-vertical, turned by `yaw`, and focuses on `focus`. A small `fstop` blurs more.
-
-Each layer is a slab of frosted glass with the UI on top. The UI's near-black
-background becomes see-through (`"glass": false` keeps it opaque), so the glass and
-the light under it show. A studio HDRI (`"hdri"`, one of Blender's studio lights)
-lights and reflects in everything while the camera sees a dark backdrop.
-`"engine": "eevee"` renders in seconds instead of Cycles' minute or so.
-With `animate`, it renders an MP4 next to the image: a slow drift around the focus.
+Layers are flat cards lying on the canvas, centred on `at` (x, y in the units of
+`width`). `lift` floats one above the canvas with a soft shadow under it: depth
+without thickness. `glow` spills the accent colour onto the canvas around a card.
+The camera looks at `look` (default: `focus`) from `tilt` degrees off vertical,
+turned by `yaw` and rolled by `roll`, and focuses on `focus`; a small `fstop`
+blurs more. `bloom`, `grain`, `vignette` and `fringe` set the finish (0 turns one
+off).
 """
 import json
 import math
@@ -40,7 +37,7 @@ import sys
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 
 def argv_spec() -> tuple[dict, pathlib.Path]:
@@ -58,55 +55,69 @@ def hex_color(text: str, alpha: float = 1.0) -> tuple:
     return (*linear, alpha)
 
 
-def node(tree, kind: str, location=(0, 0), **inputs):
+def node(tree, kind: str, location=(0, 0)):
     created = tree.nodes.new(kind)
     created.location = location
-    for name, value in inputs.items():
-        created.inputs[name].default_value = value
     return created
 
 
-def new_material(name: str, blended: bool = False) -> tuple[bpy.types.Material, bpy.types.NodeTree]:
+def new_material(name: str) -> tuple[bpy.types.Material, bpy.types.NodeTree]:
     material = bpy.data.materials.new(name)
     material.use_nodes = True
-    if blended and hasattr(material, "surface_render_method"):
+    if hasattr(material, "surface_render_method"):
         material.surface_render_method = "BLENDED"
     tree = material.node_tree
     tree.nodes.clear()
     return material, tree
 
 
-# MARK: Images
+# MARK: Masks
 
-def prepare(image: bpy.types.Image, corner: float, glass: bool) -> None:
-    """Rounds the corners into alpha and, for glass, lets the near-black panel through."""
-    w, h = image.size
-    pixels = np.empty(w * h * 4, dtype=np.float32)
-    image.pixels.foreach_get(pixels)
-    pixels = pixels.reshape(h, w, 4)
-    r = corner * min(w, h)
+def blur(alpha: np.ndarray, radius: int) -> np.ndarray:
+    """Three box-blur passes each way (close to Gaussian), without scipy."""
+    size = 2 * radius + 1
+    for axis in (0, 1):
+        for _ in range(3):
+            pad = [(radius, radius) if a == axis else (0, 0) for a in (0, 1)]
+            summed = np.cumsum(np.pad(alpha, pad), axis=axis, dtype=np.float64)
+            summed = np.insert(summed, 0, 0, axis=axis)
+            alpha = (summed[size:] - summed[:-size]) / size if axis == 0 else (summed[:, size:] - summed[:, :-size]) / size
+    return alpha.astype(np.float32)
+
+
+def rounded_mask(w: int, h: int, r: float) -> np.ndarray:
     ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
     dx = np.maximum(np.maximum(r - xs, xs - (w - 1 - r)), 0)
     dy = np.maximum(np.maximum(r - ys, ys - (h - 1 - r)), 0)
-    pixels[..., 3] *= np.clip(r - np.sqrt(dx * dx + dy * dy) + 0.5, 0, 1)
-    if glass:
-        # Linear values: the panel's black is ~0, its grey controls ~0.01 and up.
-        brightness = pixels[..., :3].max(axis=2)
-        pixels[..., 3] *= np.clip((brightness - 0.0015) / 0.006, 0, 1)
+    return np.clip(r - np.sqrt(dx * dx + dy * dy) + 0.5, 0, 1)
+
+
+def soft_mask(name: str, aspect: float, corner: float, softness: float, pad: float) -> bpy.types.Image:
+    """A rounded rectangle, blurred, with `pad` (a fraction of its width) around it."""
+    w = 512
+    h = max(8, int(w / aspect))
+    margin = int(pad * w)
+    full = np.zeros((h + 2 * margin, w + 2 * margin), dtype=np.float32)
+    full[margin:margin + h, margin:margin + w] = rounded_mask(w, h, corner * min(w, h))
+    full = blur(full, max(1, int(softness * w)))
+    image = bpy.data.images.new(name, full.shape[1], full.shape[0], alpha=True, float_buffer=True)
+    pixels = np.zeros((full.shape[0], full.shape[1], 4), dtype=np.float32)
+    pixels[..., 3] = full
     image.pixels.foreach_set(pixels.ravel())
     image.update()
+    return image
 
 
 # MARK: Materials
 
-def floor_material(accent: tuple) -> bpy.types.Material:
-    """Dark, faintly glossy, with a fine grid of dots that fades out from the middle."""
-    material, tree = new_material("Floor")
+def canvas_material(dots: float) -> bpy.types.Material:
+    """The canvas the cards lie on: near-black with a fine grid of faint dots."""
+    material, tree = new_material("Canvas")
     out = node(tree, "ShaderNodeOutputMaterial", (900, 0))
     coords = node(tree, "ShaderNodeTexCoord", (-900, 0))
     scale = node(tree, "ShaderNodeVectorMath", (-700, 0))
     scale.operation = "SCALE"
-    scale.inputs["Scale"].default_value = 26.0
+    scale.inputs["Scale"].default_value = dots
     tree.links.new(coords.outputs["Object"], scale.inputs[0])
     cell = node(tree, "ShaderNodeVectorMath", (-520, 0))
     cell.operation = "FRACTION"
@@ -118,66 +129,29 @@ def floor_material(accent: tuple) -> bpy.types.Material:
     length = node(tree, "ShaderNodeVectorMath", (-160, 0))
     length.operation = "LENGTH"
     tree.links.new(centre.outputs[0], length.inputs[0])
-    dot = node(tree, "ShaderNodeMath", (20, 0))
-    dot.operation = "LESS_THAN"
-    dot.inputs[1].default_value = 0.045
-    tree.links.new(length.outputs["Value"], dot.inputs[0])
-    radial = node(tree, "ShaderNodeVectorMath", (-520, -260))
-    radial.operation = "LENGTH"
-    tree.links.new(coords.outputs["Object"], radial.inputs[0])
-    fade = node(tree, "ShaderNodeMapRange", (-320, -260))
-    fade.inputs["From Min"].default_value = 0.3
-    fade.inputs["From Max"].default_value = 3.2
-    fade.inputs["To Min"].default_value = 1.0
-    fade.inputs["To Max"].default_value = 0.0
-    tree.links.new(radial.outputs["Value"], fade.inputs["Value"])
-    strength = node(tree, "ShaderNodeMath", (220, -100))
+    dot = node(tree, "ShaderNodeMapRange", (20, 0))
+    dot.inputs["From Min"].default_value = 0.075
+    dot.inputs["From Max"].default_value = 0.045
+    tree.links.new(length.outputs["Value"], dot.inputs["Value"])
+    strength = node(tree, "ShaderNodeMath", (220, 0))
     strength.operation = "MULTIPLY"
-    tree.links.new(dot.outputs[0], strength.inputs[0])
-    tree.links.new(fade.outputs["Result"], strength.inputs[1])
-    glow = node(tree, "ShaderNodeMath", (400, -100))
-    glow.operation = "MULTIPLY"
-    glow.inputs[1].default_value = 0.07
-    tree.links.new(strength.outputs[0], glow.inputs[0])
-    # Matte with a trace of gloss: at this grazing angle a real coating would mirror the
-    # studio and turn the floor grey, so the gloss is a fixed few percent, without Fresnel.
-    matte = node(tree, "ShaderNodeBsdfDiffuse", (420, 300))
-    matte.inputs["Color"].default_value = (0.0025, 0.0025, 0.003, 1)
-    sheen = node(tree, "ShaderNodeBsdfGlossy", (420, 150))
-    sheen.inputs["Roughness"].default_value = 0.35
-    surface = node(tree, "ShaderNodeMixShader", (620, 220))
-    surface.inputs["Fac"].default_value = 0.025
-    tree.links.new(matte.outputs[0], surface.inputs[1])
-    tree.links.new(sheen.outputs[0], surface.inputs[2])
-    dots = node(tree, "ShaderNodeEmission", (620, 0))
-    dots.inputs["Color"].default_value = (0.75, 0.75, 0.82, 1)
-    tree.links.new(glow.outputs[0], dots.inputs["Strength"])
-    floor = node(tree, "ShaderNodeAddShader", (780, 120))
-    tree.links.new(surface.outputs[0], floor.inputs[0])
-    tree.links.new(dots.outputs[0], floor.inputs[1])
-    tree.links.new(floor.outputs[0], out.inputs["Surface"])
+    strength.inputs[1].default_value = 0.05
+    tree.links.new(dot.outputs["Result"], strength.inputs[0])
+    ground = node(tree, "ShaderNodeEmission", (420, 120))
+    ground.inputs["Color"].default_value = hex_color("#08080B")
+    sparkle = node(tree, "ShaderNodeEmission", (420, -80))
+    sparkle.inputs["Color"].default_value = (0.8, 0.8, 0.9, 1)
+    tree.links.new(strength.outputs[0], sparkle.inputs["Strength"])
+    both = node(tree, "ShaderNodeAddShader", (650, 0))
+    tree.links.new(ground.outputs[0], both.inputs[0])
+    tree.links.new(sparkle.outputs[0], both.inputs[1])
+    tree.links.new(both.outputs[0], out.inputs["Surface"])
     return material
 
 
-def glass_material(tint: tuple) -> bpy.types.Material:
-    """The slab: frosted, faintly tinted glass with a polished edge."""
-    material, tree = new_material("Glass", blended=True)
-    out = node(tree, "ShaderNodeOutputMaterial", (500, 0))
-    glass = node(tree, "ShaderNodeBsdfPrincipled", (0, 0))
-    # Smoked glass: dark enough that the slab reads as an object, not a lamp.
-    glass.inputs["Base Color"].default_value = (0.35 + 0.15 * tint[0], 0.35 + 0.15 * tint[1], 0.35 + 0.15 * tint[2], 1)
-    glass.inputs["Transmission Weight"].default_value = 1.0
-    glass.inputs["Roughness"].default_value = 0.28
-    glass.inputs["IOR"].default_value = 1.45
-    tree.links.new(glass.outputs[0], out.inputs["Surface"])
-    if hasattr(material, "use_raytrace_refraction"):
-        material.use_raytrace_refraction = True
-    return material
-
-
-def ui_material(name: str, image: bpy.types.Image, brightness: float) -> bpy.types.Material:
-    """The screen: lit from within where there's UI, clear where its background was."""
-    material, tree = new_material(name, blended=True)
+def card_material(name: str, image: bpy.types.Image, brightness: float) -> bpy.types.Material:
+    """The UI itself, lit from within, as on a screen."""
+    material, tree = new_material(name)
     out = node(tree, "ShaderNodeOutputMaterial", (700, 0))
     texture = node(tree, "ShaderNodeTexImage", (-500, 0))
     texture.image = image
@@ -194,52 +168,25 @@ def ui_material(name: str, image: bpy.types.Image, brightness: float) -> bpy.typ
     return material
 
 
-def sheen_material() -> bpy.types.Material:
-    """A clear coat over the screen: reflections at grazing angles, nothing head-on."""
-    material, tree = new_material("Sheen", blended=True)
-    out = node(tree, "ShaderNodeOutputMaterial", (600, 0))
-    weight = node(tree, "ShaderNodeLayerWeight", (-300, 100))
-    weight.inputs["Blend"].default_value = 0.35
-    gloss = node(tree, "ShaderNodeBsdfGlossy", (0, -100))
-    gloss.inputs["Roughness"].default_value = 0.06
-    clear = node(tree, "ShaderNodeBsdfTransparent", (0, 100))
+def masked_material(name: str, mask: bpy.types.Image, color: tuple, strength: float, opacity: float) -> bpy.types.Material:
+    """A shadow (black, `opacity`) or a glow (coloured light, `strength`) shaped by a soft mask."""
+    material, tree = new_material(name)
+    out = node(tree, "ShaderNodeOutputMaterial", (700, 0))
+    texture = node(tree, "ShaderNodeTexImage", (-500, 0))
+    texture.image = mask
+    texture.extension = "CLIP"
+    fac = node(tree, "ShaderNodeMath", (-200, 0))
+    fac.operation = "MULTIPLY"
+    fac.inputs[1].default_value = opacity
+    tree.links.new(texture.outputs["Alpha"], fac.inputs[0])
+    clear = node(tree, "ShaderNodeBsdfTransparent", (0, 120))
+    surface = node(tree, "ShaderNodeEmission", (0, -100))
+    surface.inputs["Color"].default_value = color
+    surface.inputs["Strength"].default_value = strength
     mix = node(tree, "ShaderNodeMixShader", (300, 0))
-    tree.links.new(weight.outputs["Fresnel"], mix.inputs["Fac"])
+    tree.links.new(fac.outputs[0], mix.inputs["Fac"])
     tree.links.new(clear.outputs[0], mix.inputs[1])
-    tree.links.new(gloss.outputs[0], mix.inputs[2])
-    tree.links.new(mix.outputs[0], out.inputs["Surface"])
-    return material
-
-
-def underglow_material(accent: tuple, strength: float) -> bpy.types.Material:
-    """Light spilling from under a screen onto the floor, in the accent colour."""
-    material, tree = new_material("Underglow", blended=True)
-    out = node(tree, "ShaderNodeOutputMaterial", (800, 0))
-    coords = node(tree, "ShaderNodeTexCoord", (-800, 0))
-    centred = node(tree, "ShaderNodeVectorMath", (-600, 0))
-    centred.operation = "MULTIPLY_ADD"
-    centred.inputs[1].default_value = (2, 2, 0)
-    centred.inputs[2].default_value = (-1, -1, 0)
-    tree.links.new(coords.outputs["Generated"], centred.inputs[0])
-    radius = node(tree, "ShaderNodeVectorMath", (-400, 0))
-    radius.operation = "LENGTH"
-    tree.links.new(centred.outputs[0], radius.inputs[0])
-    falloff = node(tree, "ShaderNodeMapRange", (-200, 0))
-    falloff.inputs["To Min"].default_value = 1.0
-    falloff.inputs["To Max"].default_value = 0.0
-    tree.links.new(radius.outputs["Value"], falloff.inputs["Value"])
-    soft = node(tree, "ShaderNodeMath", (0, 0))
-    soft.operation = "POWER"
-    soft.inputs[1].default_value = 2.2
-    tree.links.new(falloff.outputs["Result"], soft.inputs[0])
-    emission = node(tree, "ShaderNodeEmission", (200, -120))
-    emission.inputs["Color"].default_value = accent
-    emission.inputs["Strength"].default_value = strength
-    clear = node(tree, "ShaderNodeBsdfTransparent", (200, 120))
-    mix = node(tree, "ShaderNodeMixShader", (500, 0))
-    tree.links.new(soft.outputs[0], mix.inputs["Fac"])
-    tree.links.new(clear.outputs[0], mix.inputs[1])
-    tree.links.new(emission.outputs[0], mix.inputs[2])
+    tree.links.new(surface.outputs[0], mix.inputs[2])
     tree.links.new(mix.outputs[0], out.inputs["Surface"])
     return material
 
@@ -257,158 +204,69 @@ def plane(name: str, width: float, height: float, location, turn: float) -> bpy.
     return obj
 
 
-def add_layer(spec: dict, folder: pathlib.Path, index: int, glass: bpy.types.Material,
-              sheen: bpy.types.Material) -> bpy.types.Object:
+def add_card(spec: dict, folder: pathlib.Path, index: int, accent: tuple) -> None:
     image = bpy.data.images.load(str((folder / spec["image"]).resolve()))
     image.alpha_mode = "STRAIGHT"
     w, h = image.size
+    corner = float(spec.get("corner", 0.035))
+    pixels = np.empty(w * h * 4, dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    pixels = pixels.reshape(h, w, 4)
+    pixels[..., 3] *= rounded_mask(w, h, corner * min(w, h))
+    image.pixels.foreach_set(pixels.ravel())
+    image.update()
     width = float(spec.get("width", 2.0))
     height = width * h / w
-    corner = float(spec.get("corner", 0.035))
-    see_through = bool(spec.get("glass", True))
-    prepare(image, corner, see_through)
     at = spec.get("at", [0, 0])
     lift = float(spec.get("lift", 0.0))
-    thickness = float(spec.get("thickness", 0.04))
     turn = math.radians(float(spec.get("turn", 0)))
-    top = lift + thickness
-    # The slab, with bevelled edges that catch the rim light.
-    slab = plane(f"Slab{index}", width, height, (at[0], at[1], lift), turn)
-    rounding = slab.modifiers.new("Corners", "BEVEL")
-    rounding.affect = "VERTICES"
-    rounding.width = corner * min(width, height)
-    rounding.segments = 10
-    solid = slab.modifiers.new("Thickness", "SOLIDIFY")
-    solid.thickness = thickness
-    solid.offset = 1.0
-    edge = slab.modifiers.new("Edges", "BEVEL")
-    edge.width = min(0.012, thickness * 0.3)
-    edge.segments = 4
-    edge.limit_method = "ANGLE"
-    slab.data.materials.append(glass)
-    slabs_collection().objects.link(slab)
-    try:
-        bpy.ops.object.shade_smooth_by_angle(angle=math.radians(40))
-    except (AttributeError, RuntimeError):
-        pass
-    screen = plane(f"Screen{index}", width, height, (at[0], at[1], top + 0.0015), turn)
-    screen.data.materials.append(ui_material(f"UI{index}", image, float(spec.get("brightness", 1.1))))
-    coat = plane(f"Coat{index}", width, height, (at[0], at[1], top + 0.003), turn)
-    coat_corners = coat.modifiers.new("Corners", "BEVEL")
-    coat_corners.affect = "VERTICES"
-    coat_corners.width = corner * min(width, height)
-    coat_corners.segments = 10
-    coat.data.materials.append(sheen)
-    slabs_collection().objects.link(coat)
-    return screen
+    # Later cards draw over earlier ones even at the same height.
+    order = 0.002 * (index + 1)
+    card = plane(f"Card{index}", width, height, (at[0], at[1], lift + order), turn)
+    card.data.materials.append(card_material(f"UI{index}", image, float(spec.get("brightness", 1.0))))
+    glow = float(spec.get("glow", 0.0))
+    if glow > 0:
+        pad = 0.45
+        mask = soft_mask(f"Glow{index}", width / height, corner, 0.16, pad)
+        spill = plane(f"Glow{index}", width * (1 + 2 * pad), height + 2 * pad * width, (at[0], at[1], 0.0004), turn)
+        spill.data.materials.append(masked_material(f"GlowMat{index}", mask, accent, glow, 1.0))
+    # A soft shadow under the card, wider and softer the higher it floats.
+    shadow = float(spec.get("shadow", 0.8 if lift > 0 else 0.5))
+    if shadow > 0:
+        pad = 0.25
+        mask = soft_mask(f"Shadow{index}", width / height, corner, 0.02 + 0.15 * min(lift, 0.4), pad)
+        below = max(lift - 0.04, 0.0) + order * 0.5
+        drop = plane(f"Shadow{index}", width * (1 + 2 * pad), height + 2 * pad * width,
+                     (at[0] + lift * 0.1, at[1] - lift * 0.3, below), turn)
+        drop.data.materials.append(masked_material(f"ShadowMat{index}", mask, (0, 0, 0, 1), 0.0, shadow))
 
 
-def slabs_collection() -> bpy.types.Collection:
-    """What the rim light may light: the glass, never the floor (it would mirror the light there)."""
-    found = bpy.data.collections.get("Slabs")
-    if found is None:
-        found = bpy.data.collections.new("Slabs")
-        bpy.context.scene.collection.children.link(found)
-    return found
+def add_canvas(dots: float) -> None:
+    bpy.ops.mesh.primitive_plane_add(size=60, location=(0, 0, 0))
+    bpy.context.active_object.data.materials.append(canvas_material(dots))
 
 
-def add_underglow(layer: bpy.types.Object, accent: tuple, strength: float) -> None:
-    if strength <= 0:
-        return
-    glow = plane("Underglow", layer.dimensions.x * 1.7, layer.dimensions.y * 1.9,
-                 (layer.location.x, layer.location.y, -0.0005), layer.rotation_euler.z)
-    glow.data.materials.append(underglow_material(accent, strength))
-
-
-def add_floor(accent: tuple) -> None:
-    bpy.ops.mesh.primitive_plane_add(size=40, location=(0, 0, -0.001))
-    bpy.context.active_object.data.materials.append(floor_material(accent))
-
-
-def add_world(spec: dict) -> None:
-    """A studio HDRI for light and reflections; the camera sees a dark backdrop instead."""
-    world = bpy.data.worlds.new("World")
-    world.use_nodes = True
-    tree = world.node_tree
-    tree.nodes.clear()
-    out = node(tree, "ShaderNodeOutputWorld", (600, 0))
-    hdri_name = spec.get("hdri", "studio")
-    path = next(iter(pathlib.Path(bpy.utils.resource_path("LOCAL")).glob(f"datafiles/studiolights/world/{hdri_name}.exr")), None)
-    light = node(tree, "ShaderNodeBackground", (100, -120))
-    light.inputs["Strength"].default_value = float(spec.get("hdri_strength", 0.25))
-    if path:
-        texture = node(tree, "ShaderNodeTexEnvironment", (-200, -120))
-        texture.image = bpy.data.images.load(str(path))
-        mapping = node(tree, "ShaderNodeMapping", (-400, -120))
-        mapping.inputs["Rotation"].default_value = (0, 0, math.radians(float(spec.get("hdri_turn", 120))))
-        coords = node(tree, "ShaderNodeTexCoord", (-600, -120))
-        tree.links.new(coords.outputs["Generated"], mapping.inputs["Vector"])
-        tree.links.new(mapping.outputs[0], texture.inputs["Vector"])
-        tree.links.new(texture.outputs["Color"], light.inputs["Color"])
-    backdrop = node(tree, "ShaderNodeBackground", (100, 120))
-    backdrop.inputs["Color"].default_value = hex_color(spec.get("background", "#040406"))
-    is_camera = node(tree, "ShaderNodeLightPath", (100, 320))
-    mix = node(tree, "ShaderNodeMixShader", (380, 0))
-    tree.links.new(is_camera.outputs["Is Camera Ray"], mix.inputs["Fac"])
-    tree.links.new(light.outputs[0], mix.inputs[1])
-    tree.links.new(backdrop.outputs[0], mix.inputs[2])
-    tree.links.new(mix.outputs[0], out.inputs["Surface"])
-    bpy.context.scene.world = world
-
-
-def add_lights(spec: dict, accent: tuple) -> None:
-    # A big soft key from above and behind the camera's left.
-    bpy.ops.object.light_add(type="AREA", location=(-2.0, -1.5, 3.2))
-    key = bpy.context.active_object
-    key.data.energy = float(spec.get("key", 70))
-    key.data.size = 3
-    key.data.color = (1.0, 0.97, 0.93)
-    # A softbox, not a flood: light where the slabs are, darkness on the floor around them.
-    if hasattr(key.data, "spread"):
-        key.data.spread = math.radians(55)
-    key.rotation_euler = (focus_rotation(key.location, Vector((0, 0, 0))))
-    # A grazing rim from the far side, in the accent, for the glass edges.
-    bpy.ops.object.light_add(type="AREA", location=(2.6, 3.2, 0.9))
-    rim = bpy.context.active_object
-    rim.data.energy = float(spec.get("rim", 80))
-    if hasattr(rim.data, "spread"):
-        rim.data.spread = math.radians(45)
-    rim.data.size = 2.5
-    rim.data.color = (0.55 + 0.45 * accent[0], 0.55 + 0.45 * accent[1], 0.55 + 0.45 * accent[2])
-    rim.rotation_euler = focus_rotation(rim.location, Vector((0, 0, 0)))
-    if hasattr(rim, "light_linking"):
-        rim.light_linking.receiver_collection = slabs_collection()
-
-
-def focus_rotation(location: Vector, target: Vector):
-    return (target - location).to_track_quat("-Z", "Y").to_euler()
-
-
-def add_camera(spec: dict, focus: Vector, look: Vector) -> bpy.types.Object:
-    camera_spec = spec.get("camera", {})
-    tilt = math.radians(float(camera_spec.get("tilt", 58)))
-    yaw = math.radians(float(camera_spec.get("yaw", -24)))
-    distance = float(camera_spec.get("distance", 3.4))
+def add_camera(spec: dict, focus: Vector, look: Vector) -> None:
+    c = spec.get("camera", {})
+    tilt = math.radians(float(c.get("tilt", 52)))
+    yaw = math.radians(float(c.get("yaw", -24)))
+    roll = math.radians(float(c.get("roll", 0)))
+    distance = float(c.get("distance", 3.0))
     bpy.ops.object.camera_add()
     camera = bpy.context.active_object
-    camera.data.lens = float(camera_spec.get("lens", 55))
+    camera.data.lens = float(c.get("lens", 50))
     camera.data.sensor_width = 36
-    place_camera(camera, look, tilt, yaw, distance)
+    offset = Vector((math.sin(tilt) * math.sin(yaw), -math.sin(tilt) * math.cos(yaw), math.cos(tilt))) * distance
+    camera.location = look + offset
+    aim = (look - camera.location).to_track_quat("-Z", "Y")
+    camera.rotation_euler = (aim @ Quaternion((0, 0, 1), roll)).to_euler()
     target = bpy.data.objects.new("Focus", None)
     target.location = focus
     bpy.context.scene.collection.objects.link(target)
     camera.data.dof.use_dof = True
     camera.data.dof.focus_object = target
-    camera.data.dof.aperture_fstop = float(spec.get("fstop", 1.6))
-    camera.data.dof.aperture_blades = 7
+    camera.data.dof.aperture_fstop = float(spec.get("fstop", 0.9))
     bpy.context.scene.camera = camera
-    return camera
-
-
-def place_camera(camera, look: Vector, tilt: float, yaw: float, distance: float) -> None:
-    offset = Vector((math.sin(tilt) * math.sin(yaw), -math.sin(tilt) * math.cos(yaw), math.cos(tilt))) * distance
-    camera.location = look + offset
-    camera.rotation_euler = focus_rotation(camera.location, look)
 
 
 # MARK: Render
@@ -427,46 +285,33 @@ def use_gpu() -> None:
     bpy.context.scene.cycles.device = "GPU"
 
 
-def setup_render(spec: dict, output: pathlib.Path) -> None:
+def setup_render(spec: dict, path: pathlib.Path) -> None:
     scene = bpy.context.scene
     width, height = spec.get("size", [1920, 1080])
     scene.render.resolution_x, scene.render.resolution_y = int(width), int(height)
     scene.render.resolution_percentage = 100
-    if spec.get("engine", "cycles") == "eevee":
-        for engine in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"):
-            try:
-                scene.render.engine = engine
-                break
-            except TypeError:
-                continue
-        for attribute, value in (("taa_render_samples", int(spec.get("samples", 128))), ("use_raytracing", True)):
-            if hasattr(scene.eevee, attribute):
-                setattr(scene.eevee, attribute, value)
-    else:
-        scene.render.engine = "CYCLES"
-        use_gpu()
-        cycles = scene.cycles
-        cycles.samples = int(spec.get("samples", 96))
-        cycles.use_denoising = True
-        cycles.max_bounces = 10
-        cycles.transmission_bounces = 10
-        cycles.transparent_max_bounces = 16
-        cycles.caustics_reflective = False
-        cycles.caustics_refractive = False
-        cycles.blur_glossy = 1.0
+    scene.render.engine = "CYCLES"
+    use_gpu()
+    scene.cycles.samples = int(spec.get("samples", 64))
+    scene.cycles.use_denoising = True
+    scene.cycles.max_bounces = 2
+    scene.cycles.transparent_max_bounces = 16
+    world = bpy.data.worlds.new("World")
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs[0].default_value = hex_color("#040406")
+    scene.world = world
     try:
         scene.view_settings.view_transform = "AgX"
         scene.view_settings.look = "AgX - Medium High Contrast"
     except TypeError:
         pass
-    add_glow(scene, float(spec.get("glow", 0.5)))
-    scene.render.image_settings.file_format = "JPEG"
-    scene.render.image_settings.quality = 90
-    scene.render.filepath = str(output)
+    add_bloom(scene, float(spec.get("bloom", 0.7)))
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_depth = "16"
+    scene.render.filepath = str(path)
 
 
-def add_glow(scene, amount: float) -> None:
-    """Bloom in the compositor; skipped quietly where the API differs."""
+def add_bloom(scene, amount: float) -> None:
     if amount <= 0:
         return
     try:
@@ -484,7 +329,7 @@ def add_glow(scene, amount: float) -> None:
         glare = tree.nodes.new("CompositorNodeGlare")
         if hasattr(glare, "glare_type"):
             glare.glare_type = "BLOOM"
-        for name, value in (("Type", "Bloom"), ("Strength", amount), ("Size", 0.6), ("Threshold", 0.8)):
+        for name, value in (("Type", "Bloom"), ("Strength", amount), ("Size", 0.7), ("Threshold", 0.5)):
             if name in glare.inputs:
                 try:
                     glare.inputs[name].default_value = value
@@ -493,37 +338,48 @@ def add_glow(scene, amount: float) -> None:
         tree.links.new(layers.outputs["Image"], glare.inputs[0])
         tree.links.new(glare.outputs[0], output.inputs[0])
     except Exception as error:  # noqa: BLE001 - a hero without bloom beats no hero
-        print(f"render_hero: no glow ({error})")
+        print(f"render_hero: no bloom ({error})")
 
 
-def animate(spec: dict, camera, look: Vector, output: pathlib.Path) -> None:
-    motion = spec["animate"]
-    scene = bpy.context.scene
-    fps = 30
-    frames = int(float(motion.get("seconds", 4)) * fps)
-    scene.render.fps = fps
-    scene.frame_start, scene.frame_end = 1, frames
-    camera_spec = spec.get("camera", {})
-    tilt = math.radians(float(camera_spec.get("tilt", 58)))
-    yaw = math.radians(float(camera_spec.get("yaw", -24)))
-    distance = float(camera_spec.get("distance", 3.4))
-    drift = math.radians(float(motion.get("yaw", 6)))
-    dolly = float(motion.get("dolly", 0.25))
-    for frame in range(1, frames + 1):
-        t = (frame - 1) / max(frames - 1, 1)
-        ease = 0.5 - 0.5 * math.cos(math.pi * t)
-        place_camera(camera, look, tilt, yaw - drift / 2 + drift * ease, distance + dolly / 2 - dolly * ease)
-        camera.keyframe_insert("location", frame=frame)
-        camera.keyframe_insert("rotation_euler", frame=frame)
-    settings = scene.render.image_settings
-    if hasattr(settings, "media_type"):
-        settings.media_type = "VIDEO"
-    settings.file_format = "FFMPEG"
-    scene.render.ffmpeg.format = "MPEG4"
-    scene.render.ffmpeg.codec = "H264"
-    scene.render.ffmpeg.constant_rate_factor = "HIGH"
-    scene.render.filepath = str(output.with_suffix(".mp4"))
-    bpy.ops.render.render(animation=True)
+def finish(source: pathlib.Path, output: pathlib.Path, spec: dict) -> None:
+    """A lens and film finish on the frame: colour fringing towards the edges, a vignette, grain."""
+    image = bpy.data.images.load(str(source))
+    w, h = image.size
+    pixels = np.empty(w * h * 4, dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    rgb = pixels.reshape(h, w, 4)[..., :3].copy()
+    if image.is_float:
+        # A 16-bit PNG loads as linear light; the finish works on the picture as it's seen.
+        rgb = np.where(rgb <= 0.0031308, rgb * 12.92, 1.055 * np.power(np.clip(rgb, 0, None), 1 / 2.4) - 0.055)
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    cx, cy = (w - 1) / 2, (h - 1) / 2
+    radius = np.sqrt(((xs - cx) / cx) ** 2 + ((ys - cy) / cy) ** 2)
+    fringe = float(spec.get("fringe", 0.0035))
+    if fringe > 0:
+        for channel, sign in ((0, 1.0), (2, -1.0)):
+            scale = 1 + sign * fringe * radius
+            sx = np.clip((cx + (xs - cx) * scale).round().astype(int), 0, w - 1)
+            sy = np.clip((cy + (ys - cy) * scale).round().astype(int), 0, h - 1)
+            rgb[..., channel] = rgb[sy, sx, channel]
+    vignette = float(spec.get("vignette", 0.6))
+    if vignette > 0:
+        rgb *= (1 - vignette * np.clip(radius / 1.42, 0, 1) ** 2.2)[..., None]
+    grain = float(spec.get("grain", 0.016))
+    if grain > 0:
+        noise = np.random.default_rng(7).normal(0, grain, (h, w)).astype(np.float32)
+        luma = np.clip(rgb.mean(axis=2), 0, 1)
+        # Strongest in the mid-tones, as on film; the blacks stay black.
+        rgb += (noise * (0.25 + 3.0 * np.sqrt(luma) * (1 - luma)))[..., None]
+    out = np.ones((h, w, 4), dtype=np.float32)
+    out[..., :3] = np.clip(rgb, 0, 1)
+    final = bpy.data.images.new("Final", w, h, alpha=False)
+    final.pixels.foreach_set(out.ravel())
+    final.file_format = "JPEG"
+    try:
+        final.save(filepath=str(output), quality=90)
+    except TypeError:
+        final.filepath_raw = str(output)
+        final.save()
 
 
 def main() -> None:
@@ -532,25 +388,19 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     accent = hex_color(spec.get("accent", "#6E5BFF"))
-    glass = glass_material(accent)
-    sheen = sheen_material()
+    add_canvas(float(spec.get("dots", 30)))
     for index, layer in enumerate(spec["layers"]):
-        screen = add_layer(layer, folder, index, glass, sheen)
-        add_underglow(screen, accent, float(layer.get("underglow", 0.5 if index == 0 else 0.0)))
-    add_floor(accent)
-    add_world(spec)
-    add_lights(spec, accent)
+        add_card(layer, folder, index, accent)
     f = spec.get("focus", [0, 0])
     focus = Vector((f[0], f[1], f[2] if len(f) > 2 else 0.0))
     a = spec.get("look", list(focus))
-    look = Vector((a[0], a[1], a[2] if len(a) > 2 else 0.0))
-    camera = add_camera(spec, focus, look)
-    setup_render(spec, output)
+    add_camera(spec, focus, Vector((a[0], a[1], a[2] if len(a) > 2 else 0.0)))
+    raw = output.with_name(output.stem + ".raw.png")
+    setup_render(spec, raw)
     bpy.ops.render.render(write_still=True)
+    finish(raw, output, spec)
+    raw.unlink(missing_ok=True)
     print(f"render_hero: wrote {output}")
-    if "animate" in spec:
-        animate(spec, camera, look, output)
-        print(f"render_hero: wrote {output.with_suffix('.mp4')}")
 
 
 main()

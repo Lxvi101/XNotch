@@ -1,13 +1,33 @@
 {
   "output": "../../../../../releases/0.18.0/notchcast.jpg",
-  "size": [1920, 1080],
-  "layers": [
-    {"image": "palette.png", "width": 2.1, "corner": 0.04, "underglow": 0.55}
+  "size": [
+    1920,
+    1080
   ],
-  "focus": [-0.45, 0.42],
-  "look": [0.0, 0.0],
-  "camera": {"tilt": 55, "yaw": -22, "distance": 5.4, "lens": 70},
-  "fstop": 0.8,
-  "samples": 128,
+  "layers": [
+    {
+      "image": "palette.png",
+      "width": 2.6,
+      "corner": 0.04,
+      "glow": 0.08
+    }
+  ],
+  "focus": [
+    -0.55,
+    0.7
+  ],
+  "look": [
+    -0.1,
+    0.1
+  ],
+  "camera": {
+    "tilt": 52,
+    "yaw": -22,
+    "roll": -5,
+    "distance": 3.9,
+    "lens": 45
+  },
+  "fstop": 0.7,
+  "samples": 64,
   "accent": "#FF6363"
 }
