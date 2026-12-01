@@ -30,24 +30,28 @@
           "shadow": true
         }
       ],
-      "scale": 4
+      "scale": 4,
+      "wallpaperDim": 0.5
     }
   },
   "focus": [
-    0.42,
-    0.26
+    0.37,
+    0.36
   ],
   "look": [
-    0.48,
-    0.33
+    0.46,
+    0.4
   ],
   "camera": {
-    "yaw": -28,
-    "pitch": 6,
-    "distance": 52,
-    "lens": 85,
-    "roll": -2
+    "yaw": -40,
+    "pitch": 22,
+    "distance": 50,
+    "lens": 100,
+    "roll": 4
   },
   "fstop": 0.12,
-  "brightness": 1.0
+  "brightness": 1.0,
+  "bloom": 1.2,
+  "bloom_threshold": 0.5,
+  "vignette": 0.4
 }

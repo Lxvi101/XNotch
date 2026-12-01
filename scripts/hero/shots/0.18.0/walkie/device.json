@@ -21,28 +21,31 @@
           "image": "chat.png",
           "x": 0.5,
           "y": 0,
-          "width": 427.7,
-          "radius": "0 0 90px 90px"
+          "width": 427.7
         }
       ],
-      "scale": 4
+      "scale": 4,
+      "wallpaperDim": 0.72
     }
   },
   "focus": [
-    0.53,
-    0.12
+    0.45,
+    0.14
   ],
   "look": [
-    0.51,
-    0.16
+    0.49,
+    0.13
   ],
   "camera": {
-    "yaw": -30,
-    "pitch": 6,
-    "distance": 44,
-    "lens": 85,
-    "roll": -2
+    "yaw": -40,
+    "pitch": 22,
+    "distance": 32,
+    "lens": 100,
+    "roll": 4
   },
-  "fstop": 0.12,
-  "brightness": 1.0
+  "fstop": 0.1,
+  "brightness": 1.0,
+  "bloom": 1.2,
+  "bloom_threshold": 0.5,
+  "vignette": 0.4
 }

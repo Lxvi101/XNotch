@@ -308,6 +308,22 @@ def render(spec: dict, raw: pathlib.Path) -> None:
     bpy.ops.render.render(write_still=True)
 
 
+def _box(x: np.ndarray, r: int, axis: int) -> np.ndarray:
+    pad = [(0, 0)] * x.ndim
+    pad[axis] = (r + 1, r)
+    c = np.cumsum(np.pad(x, pad, mode="edge"), axis=axis)
+    n = x.shape[axis]
+    return (np.take(c, np.arange(2 * r + 1, 2 * r + 1 + n), axis=axis) - np.take(c, np.arange(n), axis=axis)) / (2 * r + 1)
+
+
+def blur(x: np.ndarray, sigma: float) -> np.ndarray:
+    """A Gaussian blur, near enough: three box passes on each axis."""
+    r = max(1, int(round(sigma * 0.87)))
+    for _ in range(3):
+        x = _box(_box(x, r, 0), r, 1)
+    return x
+
+
 def finish(source: pathlib.Path, output: pathlib.Path, spec: dict) -> None:
     """Scale the supersampled frame down, then a light finish: vibrance and a vignette."""
     pixels = load_rgba(source)
@@ -324,6 +340,17 @@ def finish(source: pathlib.Path, output: pathlib.Path, spec: dict) -> None:
         grey = rgb.mean(axis=2, keepdims=True)
         chroma = rgb.max(axis=2, keepdims=True) - rgb.min(axis=2, keepdims=True)
         rgb = np.clip(grey + (rgb - grey) * (1 + vibrance * (1 - chroma)), 0, 1)
+    bloom = float(spec.get("bloom", 0.0))
+    if bloom > 0:
+        # Light spills around bright text and lines, as through a real lens: what makes a
+        # dark UI glow instead of looking printed.
+        luma = rgb.max(axis=2, keepdims=True)
+        threshold = float(spec.get("bloom_threshold", 0.55))
+        bright = rgb * np.clip((luma - threshold) / (1 - threshold), 0, 1)
+        scale = w / 1920
+        glow = sum(blur(bright, r * scale) for r in (3, 10, 30, 80)) / 4
+        tint = np.array(hex_color(spec.get("bloom_tint", "#ffffff"))[:3], dtype=np.float32)
+        rgb = 1 - (1 - rgb) * (1 - np.clip(glow * bloom * tint, 0, 1))  # screen blend
     ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
     cx, cy = (w - 1) / 2, (h - 1) / 2
     radius = np.sqrt(((xs - cx) / cx) ** 2 + ((ys - cy) / cy) ** 2)

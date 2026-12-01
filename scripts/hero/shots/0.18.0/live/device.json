@@ -21,11 +21,10 @@
           "image": "notch.png",
           "x": 0.5,
           "y": 0,
-          "width": 427.7,
-          "radius": "0 0 90px 90px"
+          "width": 427.7
         }
       ],
-      "wallpaperDim": 0.3,
+      "wallpaperDim": 0.72,
       "scale": 4,
       "menus": [
         "File",
@@ -35,25 +34,28 @@
     }
   },
   "focus": [
-    0.46,
-    0.1
+    0.47,
+    0.11
   ],
   "look": [
     0.5,
-    0.15
+    0.1
   ],
   "camera": {
-    "yaw": 28,
-    "pitch": 6,
-    "distance": 44,
-    "lens": 85,
-    "roll": 2
+    "yaw": 40,
+    "pitch": 22,
+    "distance": 36,
+    "lens": 100,
+    "roll": -4
   },
-  "fstop": 0.12,
+  "fstop": 0.1,
   "brightness": 1.0,
   "key_at": [
     -45,
     -15,
     70
-  ]
+  ],
+  "bloom": 1.2,
+  "bloom_threshold": 0.5,
+  "vignette": 0.4
 }
