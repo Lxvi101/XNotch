@@ -5,7 +5,8 @@ on:
   pull_request:
 jobs:
   universal-app:
-    runs-on: macos-15
+    # Xcode 26's asset compiler crashes on macOS 15 when it builds Notchcast's catalog.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26
