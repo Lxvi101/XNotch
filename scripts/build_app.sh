@@ -36,9 +36,12 @@ mkdir -p "$ICON_WORK"
 swiftc -O -parse-as-library scripts/make_icon.swift XNotch/UI/DesignSystem/AppIcon.swift -o "$ICON_WORK/make_icon"
 "$ICON_WORK/make_icon" "$ICON_WORK/AppIcon.iconset"
 iconutil -c icns "$ICON_WORK/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
-# Release notes, shown in Settings → What's New.
+# Release notes and their pictures, shown in Settings → What's New.
 mkdir -p "$APP/Contents/Resources/Releases"
 cp releases/*.md "$APP/Contents/Resources/Releases/"
+for NOTES_DIR in releases/*(N/); do
+    ditto "$NOTES_DIR" "$APP/Contents/Resources/Releases/${NOTES_DIR:t}"
+done
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/Licenses"
 cp ThirdParty/mediaremote-adapter/LICENSE "$APP/Contents/Resources/Licenses/mediaremote-adapter.txt"

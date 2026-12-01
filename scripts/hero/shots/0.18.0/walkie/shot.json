@@ -1,0 +1,37 @@
+{
+  "output": "../../../../../releases/0.18.0/walkie.jpg",
+  "size": [
+    1920,
+    1080
+  ],
+  "layers": [
+    {
+      "image": "chat.png",
+      "width": 2.2,
+      "corner": 0.16
+    },
+    {
+      "image": "status.png",
+      "width": 1.25,
+      "at": [
+        0.55,
+        -0.95
+      ],
+      "lift": 0.22,
+      "corner": 0.3
+    }
+  ],
+  "focus": [
+    0.0,
+    -0.35
+  ],
+  "camera": {
+    "tilt": 57,
+    "yaw": -22,
+    "distance": 6.0,
+    "lens": 70
+  },
+  "fstop": 0.8,
+  "samples": 128,
+  "accent": "#8B5CF6"
+}

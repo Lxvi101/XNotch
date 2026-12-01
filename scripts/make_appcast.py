@@ -7,6 +7,9 @@ import pathlib
 import sys
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import release_notes  # noqa: E402
+
 archive, signature, destination = sys.argv[1:]
 root = pathlib.Path(__file__).resolve().parent.parent
 config = json.loads((root / "release.json").read_text())
@@ -25,7 +28,8 @@ ET.SubElement(item, f"{{{sparkle}}}version").text = config["build"]
 ET.SubElement(item, f"{{{sparkle}}}shortVersionString").text = config["version"]
 ET.SubElement(item, f"{{{sparkle}}}minimumSystemVersion").text = "14.0"
 notes = (root / "releases" / f"{config['version']}.md").read_text()
-ET.SubElement(item, "description").text = notes
+# HTML, so the update dialog shows headings, pictures and bullets rather than one run of text.
+ET.SubElement(item, "description").text = release_notes.to_html(config["version"], notes)
 ET.SubElement(item, "enclosure", {
     "url": f"https://github.com/{config['repository']}/releases/download/v{config['version']}/{pathlib.Path(archive).name}",
     "length": str(pathlib.Path(archive).stat().st_size),

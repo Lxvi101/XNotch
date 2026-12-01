@@ -135,7 +135,13 @@ enum Stills {
     private static func save(_ view: NSView, to url: URL) {
         view.window?.displayIfNeeded()
         view.layoutSubtreeIfNeeded()
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        // WALKIE_STILLS_SCALE=3 for sharp stills (release-notes heroes); 1 by default.
+        let scale = CGFloat(Double(ProcessInfo.processInfo.environment["WALKIE_STILLS_SCALE"] ?? "") ?? 1)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale),
+                                         pixelsHigh: Int(view.bounds.height * scale), bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                                         bitsPerPixel: 0) else { return }
+        rep.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }

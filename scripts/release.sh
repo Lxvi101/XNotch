@@ -51,6 +51,8 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
 fi
 SIGNATURE=$("$TOOLS/sign_update" --account "$ACCOUNT" -p "$ARCHIVE")
 python3 scripts/make_appcast.py "$ARCHIVE" "$SIGNATURE" "$OUT/appcast.xml"
+# GitHub shows the notes with their pictures from the release's tag.
+python3 scripts/release_notes.py github "$VERSION" > "$OUT/notes.md"
 "$TOOLS/sign_update" --account "$ACCOUNT" "$OUT/appcast.xml"
 python3 scripts/verify_release.py "$OUT"
 (cd "$OUT" && shasum -a 256 "XNotch-$VERSION.dmg" "XNotch-$VERSION.zip" appcast.xml > SHA256SUMS)
@@ -60,5 +62,5 @@ if [[ "${1:-}" == --publish ]]; then
     git tag -a "v$VERSION" -m "XNotch $VERSION" "$COMMIT"
     git push origin "v$VERSION"
     gh release create "v$VERSION" "$DMG" "$ARCHIVE" "$OUT/appcast.xml" "$OUT/SHA256SUMS" \
-        --repo "$REPOSITORY" --verify-tag --latest --title "XNotch $VERSION" --notes-file "$NOTES"
+        --repo "$REPOSITORY" --verify-tag --latest --title "XNotch $VERSION" --notes-file "$OUT/notes.md"
 fi

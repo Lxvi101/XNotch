@@ -1,0 +1,44 @@
+{
+  "output": "../../../../../releases/0.18.0/live.jpg",
+  "size": [
+    1920,
+    1080
+  ],
+  "layers": [
+    {
+      "image": "panel.png",
+      "width": 2.2,
+      "corner": 0.24
+    },
+    {
+      "image": "faces.png",
+      "width": 1.95,
+      "at": [
+        0.0,
+        0.62
+      ],
+      "lift": 0.26,
+      "corner": 0.25,
+      "underglow": 0.0
+    }
+  ],
+  "focus": [
+    -0.55,
+    0.62,
+    0.26
+  ],
+  "camera": {
+    "tilt": 56,
+    "yaw": -20,
+    "distance": 5.8,
+    "lens": 70
+  },
+  "fstop": 0.8,
+  "samples": 128,
+  "accent": "#FF6A3D",
+  "look": [
+    0.05,
+    0.25,
+    0.1
+  ]
+}
