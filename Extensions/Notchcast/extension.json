@@ -1,0 +1,16 @@
+{
+  "id": "notchcast",
+  "name": "Notchcast",
+  "version": "1.0.0",
+  "summary": "A fast, Raycast-style launcher that comes with XNotch: apps, commands, clipboard history, a calculator, snippets, window management and Raycast extensions, all from one shortcut.",
+  "symbol": "command.square.fill",
+  "tint": "#FF6363",
+  "principalClass": "NotchcastPrincipal",
+  "kit": {
+    "abi": 3,
+    "minAPI": "1.8.0"
+  },
+  "creator": {
+    "name": "XNotch"
+  }
+}

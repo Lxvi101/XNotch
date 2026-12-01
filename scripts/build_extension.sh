@@ -2,7 +2,8 @@
 # Package a XNotchKit extension into a .xnext bundle.
 #
 # The package needs a dynamic library product and an extension.json at its
-# root. Anything in a Resources/ folder beside extension.json is bundled too.
+# root. Anything in a Resources/ folder beside extension.json is bundled too,
+# after an executable prepare.sh beside it, if any, has built what goes there.
 #
 # usage: scripts/build_extension.sh <package-dir> [--output DIR] [--install]
 #   --output DIR  where to put <Name>.xnext (default: <package>/.build/xnext)
@@ -23,6 +24,7 @@ while (( $# )); do
 done
 
 MANIFEST="$PKG/extension.json"
+[[ -x "$PKG/prepare.sh" ]] && "$PKG/prepare.sh"
 [[ -f $MANIFEST ]] || { echo "$MANIFEST is missing" >&2; exit 1; }
 field() { plutil -extract "$1" raw -o - "$MANIFEST" }
 ID=$(field id)

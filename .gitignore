@@ -16,3 +16,6 @@ __pycache__/
 
 # Self-hosted Cloud backups contain files and bearer credentials.
 /Server/backups/
+
+# Built from the commit in Extensions/Notchcast/notchcast.pin by its prepare.sh.
+/Extensions/Notchcast/Resources/

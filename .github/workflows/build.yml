@@ -18,6 +18,9 @@ jobs:
           PY
           )
           sudo xcode-select -s "$XCODE_PATH"
+      - name: Install XcodeGen
+        # Extensions/Notchcast/prepare.sh generates the Notchcast project with it.
+        run: command -v xcodegen || brew install xcodegen
       - name: Build and verify universal app
         run: |
           scripts/build_app.sh
@@ -53,6 +56,7 @@ jobs:
           swift test --package-path Extensions/ComputerUse
           swift test --package-path Extensions/Notes
           swift test --package-path Extensions/Drives
+          swift test --package-path Extensions/Notchcast
   server:
     runs-on: ubuntu-latest
     defaults:
