@@ -6,10 +6,19 @@
   ],
   "layers": [
     {
+      "image": "friends.png",
+      "width": 1.9,
+      "at": [
+        2.5,
+        0.2
+      ],
+      "corner": 0.06,
+      "brightness": 0.6
+    },
+    {
       "image": "panel.png",
       "width": 2.4,
-      "corner": 0.24,
-      "glow": 0.09
+      "corner": 0.24
     },
     {
       "image": "faces.png",
@@ -20,6 +29,82 @@
       ],
       "lift": 0.14,
       "corner": 0.25
+    },
+    {
+      "image": "bubble.png",
+      "width": 1.4,
+      "at": [
+        -1.5,
+        -1.45
+      ],
+      "lift": 0.55,
+      "corner": 0.25
+    }
+  ],
+  "links": [
+    {
+      "from": [
+        1.2,
+        0.0,
+        0.0
+      ],
+      "to": [
+        1.55,
+        0.2,
+        0.0
+      ],
+      "bend": 0.5,
+      "dots": 16,
+      "size": 0.007,
+      "strength": 0.9
+    },
+    {
+      "from": [
+        -1.05,
+        0.66,
+        0.14
+      ],
+      "to": [
+        -1.6,
+        -0.2,
+        0.0
+      ],
+      "bend": 0.3,
+      "dots": 22,
+      "size": 0.007,
+      "strength": 0.9
+    }
+  ],
+  "orbs": [
+    {
+      "screen": [
+        0.88,
+        0.7
+      ],
+      "depth": 0.45,
+      "size": 0.03,
+      "color": "#FF6A3D",
+      "strength": 2.6
+    },
+    {
+      "screen": [
+        -0.9,
+        0.75
+      ],
+      "depth": 0.55,
+      "size": 0.025,
+      "color": "#FFB088",
+      "strength": 2.2
+    },
+    {
+      "screen": [
+        0.7,
+        -0.85
+      ],
+      "depth": 0.4,
+      "size": 0.04,
+      "color": "#FF8A5B",
+      "strength": 2.0
     }
   ],
   "focus": [
@@ -29,16 +114,17 @@
   ],
   "look": [
     0.1,
-    0.25
+    0.15
   ],
   "camera": {
-    "tilt": 54,
+    "tilt": 52,
     "yaw": -24,
     "roll": -4,
-    "distance": 3.6,
-    "lens": 45
+    "distance": 5.5,
+    "lens": 50
   },
-  "fstop": 0.7,
-  "samples": 64,
-  "accent": "#FF6A3D"
+  "fstop": 0.3,
+  "samples": 96,
+  "accent": "#FF6A3D",
+  "vignette": 0.35
 }

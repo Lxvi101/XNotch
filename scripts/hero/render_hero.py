@@ -24,7 +24,10 @@ The shot file (paths relative to it):
 
 Layers are flat cards lying on the canvas, centred on `at` (x, y in the units of
 `width`). `lift` floats one above the canvas with a soft shadow under it: depth
-without thickness. `glow` spills the accent colour onto the canvas around a card.
+without thickness. `brightness` dims a card (fragments in the background), `flatten`
+takes the wallpaper's soft streaks out of a translucent window's screenshot.
+`links` draw dotted curves between points (`from`, `to`, `bend`, `color`), and
+`orbs` are small lights (`at` with a height, `size`, `color`) that blur into bokeh. `glow` spills the accent colour onto the canvas around a card.
 The camera looks at `look` (default: `focus`) from `tilt` degrees off vertical,
 turned by `yaw` and rolled by `roll`, and focuses on `focus`; a small `fstop`
 blurs more. `bloom`, `grain`, `vignette` and `fringe` set the finish (0 turns one
@@ -213,6 +216,15 @@ def add_card(spec: dict, folder: pathlib.Path, index: int, accent: tuple) -> Non
     image.pixels.foreach_get(pixels)
     pixels = pixels.reshape(h, w, 4)
     pixels[..., 3] *= rounded_mask(w, h, corner * min(w, h))
+    flatten = float(spec.get("flatten", 0.0))
+    if flatten > 0:
+        # A translucent window shows the wallpaper behind it as soft streaks. Take out the
+        # slow changes in brightness and keep the sharp ones: the text and icons stay.
+        small = pixels[::4, ::4, :3].mean(axis=2)
+        haze = blur(small, max(2, int(0.04 * small.shape[1])))
+        haze = np.repeat(np.repeat(haze, 4, axis=0), 4, axis=1)[:h, :w]
+        floor = np.percentile(haze, 5)
+        pixels[..., :3] = np.clip(pixels[..., :3] - flatten * (haze - floor)[..., None], 0, None)
     image.pixels.foreach_set(pixels.ravel())
     image.update()
     width = float(spec.get("width", 2.0))
@@ -241,12 +253,75 @@ def add_card(spec: dict, folder: pathlib.Path, index: int, accent: tuple) -> Non
         drop.data.materials.append(masked_material(f"ShadowMat{index}", mask, (0, 0, 0, 1), 0.0, shadow))
 
 
+def glow_material(name: str, color: tuple, strength: float) -> bpy.types.Material:
+    material, tree = new_material(name)
+    out = node(tree, "ShaderNodeOutputMaterial", (300, 0))
+    light = node(tree, "ShaderNodeEmission", (0, 0))
+    light.inputs["Color"].default_value = color
+    light.inputs["Strength"].default_value = strength
+    tree.links.new(light.outputs[0], out.inputs["Surface"])
+    return material
+
+
+def add_link(spec: dict, index: int) -> None:
+    """A dotted curve between two points, like a connection on a canvas."""
+    start, end = Vector(spec["from"] + [0] * (3 - len(spec["from"]))), Vector(spec["to"] + [0] * (3 - len(spec["to"])))
+    bend = float(spec.get("bend", 0.6))
+    # A cubic curve leaving and arriving sideways, the way node editors draw them.
+    span = (end - start)
+    c1 = start + Vector((span.x * bend, 0, 0))
+    c2 = end - Vector((span.x * bend, 0, 0))
+    count = int(spec.get("dots", 70))
+    radius = float(spec.get("size", 0.008))
+    material = glow_material(f"Link{index}", hex_color(spec.get("color", "#FFFFFF")), float(spec.get("strength", 1.2)))
+    bpy.ops.mesh.primitive_circle_add(vertices=12, radius=radius, fill_type="NGON")
+    dot = bpy.context.active_object
+    dot.data.materials.append(material)
+    dot.name = f"Link{index}-0"
+    for i in range(count):
+        t = i / max(count - 1, 1)
+        point = (1 - t) ** 3 * start + 3 * (1 - t) ** 2 * t * c1 + 3 * (1 - t) * t ** 2 * c2 + t ** 3 * end
+        if i == 0:
+            dot.location = point
+            continue
+        copy = dot.copy()
+        copy.location = point
+        bpy.context.scene.collection.objects.link(copy)
+
+
+def add_orb(spec: dict, index: int, camera) -> None:
+    """A small light off the canvas: out of focus it becomes a soft disc of bokeh.
+
+    Placed either at `at` (x, y, height) or by `screen` (x, y from -1 to 1 across the
+    frame) and `depth` (0 at the camera, 1 at the focus distance), so it stays where
+    it's meant to be in the picture whatever the camera does.
+    """
+    if "screen" in spec:
+        sx, sy = spec["screen"]
+        frame = [camera.matrix_world @ corner for corner in camera.data.view_frame(scene=bpy.context.scene)]
+        # view_frame: top right, bottom right, bottom left, top left.
+        right, left = (frame[0] + frame[1]) / 2, (frame[2] + frame[3]) / 2
+        top, bottom = (frame[0] + frame[3]) / 2, (frame[1] + frame[2]) / 2
+        centre = (right + left) / 2
+        point = centre + (right - centre) * sx + (top - centre) * sy
+        ray = (point - camera.location).normalized()
+        focus = camera.data.dof.focus_object.location
+        distance = (focus - camera.location).length * float(spec.get("depth", 0.35))
+        at = list(camera.location + ray * distance)
+    else:
+        at = spec["at"] + [0] * (3 - len(spec["at"]))
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=float(spec.get("size", 0.03)), location=at, segments=16, ring_count=8)
+    orb = bpy.context.active_object
+    orb.data.materials.append(glow_material(f"Orb{index}", hex_color(spec.get("color", "#FFFFFF")),
+                                            float(spec.get("strength", 6))))
+
+
 def add_canvas(dots: float) -> None:
     bpy.ops.mesh.primitive_plane_add(size=60, location=(0, 0, 0))
     bpy.context.active_object.data.materials.append(canvas_material(dots))
 
 
-def add_camera(spec: dict, focus: Vector, look: Vector) -> None:
+def add_camera(spec: dict, focus: Vector, look: Vector) -> bpy.types.Object:
     c = spec.get("camera", {})
     tilt = math.radians(float(c.get("tilt", 52)))
     yaw = math.radians(float(c.get("yaw", -24)))
@@ -267,6 +342,8 @@ def add_camera(spec: dict, focus: Vector, look: Vector) -> None:
     camera.data.dof.focus_object = target
     camera.data.dof.aperture_fstop = float(spec.get("fstop", 0.9))
     bpy.context.scene.camera = camera
+    bpy.context.view_layer.update()
+    return camera
 
 
 # MARK: Render
@@ -361,7 +438,7 @@ def finish(source: pathlib.Path, output: pathlib.Path, spec: dict) -> None:
             sx = np.clip((cx + (xs - cx) * scale).round().astype(int), 0, w - 1)
             sy = np.clip((cy + (ys - cy) * scale).round().astype(int), 0, h - 1)
             rgb[..., channel] = rgb[sy, sx, channel]
-    vignette = float(spec.get("vignette", 0.6))
+    vignette = float(spec.get("vignette", 0.35))
     if vignette > 0:
         rgb *= (1 - vignette * np.clip(radius / 1.42, 0, 1) ** 2.2)[..., None]
     grain = float(spec.get("grain", 0.016))
@@ -391,10 +468,14 @@ def main() -> None:
     add_canvas(float(spec.get("dots", 30)))
     for index, layer in enumerate(spec["layers"]):
         add_card(layer, folder, index, accent)
+    for index, link in enumerate(spec.get("links", [])):
+        add_link(link, index)
     f = spec.get("focus", [0, 0])
     focus = Vector((f[0], f[1], f[2] if len(f) > 2 else 0.0))
     a = spec.get("look", list(focus))
-    add_camera(spec, focus, Vector((a[0], a[1], a[2] if len(a) > 2 else 0.0)))
+    camera = add_camera(spec, focus, Vector((a[0], a[1], a[2] if len(a) > 2 else 0.0)))
+    for index, orb in enumerate(spec.get("orbs", [])):
+        add_orb(orb, index, camera)
     raw = output.with_name(output.stem + ".raw.png")
     setup_render(spec, raw)
     bpy.ops.render.render(write_still=True)
