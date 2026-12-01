@@ -136,7 +136,11 @@ final class WalkieExtension: XNotchExtension, NotchPageProviding, SettingsPanePr
 
     func performDrop(_ urls: [URL], on target: String) {
         guard let store, let contact = store.contact(target) else { return }
-        store.sendFiles(urls, to: contact)
+        guard store.sendFiles(urls, to: contact) else {
+            showAlert(NotchAlert(symbol: "exclamationmark.triangle.fill", tint: "#FF9F0A", title: contact.firstName,
+                                 value: "not sent", page: Self.pageID), about: contact.box)
+            return
+        }
         showAlert(NotchAlert(symbol: "paperplane.fill", tint: FacePalette.tintHex(for: contact.box),
                              title: contact.firstName,
                              value: urls.count == 1 ? "sent" : "\(urls.count) sent", page: Self.pageID),

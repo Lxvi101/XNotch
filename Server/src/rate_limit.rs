@@ -26,8 +26,8 @@ pub struct Budget {
 
 #[derive(Clone, Debug)]
 pub struct RateLimitConfig {
-    /// Public requests, password posts, management API, relay upgrades.
-    pub budgets: [Budget; 4],
+    /// Public requests, password posts, management API, relay upgrades, Walkie traffic.
+    pub budgets: [Budget; 5],
     pub max_clients: usize,
     pub idle_ttl: Duration,
     pub trusted_proxies: Vec<IpNet>,
@@ -46,10 +46,17 @@ impl RateLimitConfig {
             }
             Ok(n)
         };
-        let mut budgets = [Budget { per_minute: 1, burst: 1 }; 4];
-        for (budget, (name, rate, burst)) in
-            budgets.iter_mut().zip([("PUBLIC", 120, 60), ("PASSWORD", 10, 5), ("API", 120, 60), ("RELAY", 30, 20)])
-        {
+        let mut budgets = [Budget { per_minute: 1, burst: 1 }; 5];
+        // Walkie's live talk alone sends ten signals a second per listener, and a
+        // catch-up fetches and deletes each waiting message. Its credentials are
+        // 256-bit, so a generous budget gives nothing away to guessing.
+        for (budget, (name, rate, burst)) in budgets.iter_mut().zip([
+            ("PUBLIC", 120, 60),
+            ("PASSWORD", 10, 5),
+            ("API", 120, 60),
+            ("RELAY", 30, 20),
+            ("WALKIE", 3000, 600),
+        ]) {
             budget.per_minute = number(&format!("RATE_LIMIT_{name}_PER_MINUTE"), rate, 1_000_000)?;
             budget.burst = number(&format!("RATE_LIMIT_{name}_BURST"), burst, 1_000_000)?;
         }
@@ -129,6 +136,7 @@ enum Class {
     Password = 1,
     Api = 2,
     Relay = 3,
+    Walkie = 4,
 }
 
 fn classify(request: &Request) -> Class {
@@ -136,11 +144,36 @@ fn classify(request: &Request) -> Class {
     if path == "/api" || path.starts_with("/api/") {
         let socket = (path.starts_with("/api/relay/rooms/") && path.ends_with("/connect"))
             || (path.starts_with("/api/walkie/boxes/") && path.ends_with("/listen"));
-        if socket { Class::Relay } else { Class::Api }
+        if socket {
+            Class::Relay
+        } else if walkie_traffic(path) {
+            Class::Walkie
+        } else {
+            Class::Api
+        }
     } else if request.method() == Method::POST {
         Class::Password
     } else {
         Class::Public
+    }
+}
+
+/// Mailbox traffic authorised by a send token or mailbox secret: posting, signals,
+/// presence, cards and the inbox. Registering and the directory stay on the API
+/// budget, since they take the API token.
+fn walkie_traffic(path: &str) -> bool {
+    if path == "/api/walkie/presence" {
+        return true;
+    }
+    // Exact route shapes only: anything else falls to the token-checked catch-all,
+    // which must stay on the API budget.
+    let Some(rest) = path.strip_prefix("/api/walkie/boxes/") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        // Without a tail it's `PUT`/`DELETE /api/walkie/boxes/{box}`: registration.
+        [b, "card" | "signals" | "messages"] => !b.is_empty(),
+        [b, "messages", id] => !b.is_empty() && !id.is_empty(),
+        _ => false,
     }
 }
 
@@ -162,7 +195,7 @@ impl Bucket {
 }
 
 struct Client {
-    buckets: [Bucket; 4],
+    buckets: [Bucket; 5],
     seen: Instant,
 }
 
@@ -265,6 +298,30 @@ mod tests {
 
     fn ip(n: u8) -> IpAddr {
         IpAddr::from([192, 0, 2, n])
+    }
+
+    #[test]
+    fn walkie_mailbox_traffic_has_its_own_budget() {
+        let b = "a".repeat(64);
+        for path in [
+            format!("/api/walkie/boxes/{b}/messages"),
+            format!("/api/walkie/boxes/{b}/messages/0123"),
+            format!("/api/walkie/boxes/{b}/signals"),
+            format!("/api/walkie/boxes/{b}/card"),
+            "/api/walkie/presence".to_string(),
+        ] {
+            assert!(walkie_traffic(&path), "{path}");
+        }
+        for path in [
+            format!("/api/walkie/boxes/{b}"),
+            format!("/api/walkie/boxes/{b}/messages/0123/extra"),
+            format!("/api/walkie/boxes/{b}/card/x"),
+            "/api/walkie/boxes//card".to_string(),
+            "/api/walkie/directory".to_string(),
+            "/api/drops".to_string(),
+        ] {
+            assert!(!walkie_traffic(&path), "{path}");
+        }
     }
 
     #[test]

@@ -60,6 +60,8 @@ enum LiveFrame {
               opened.count >= 2 else { return nil }
         let body = Data(opened)
         let count = Int(body[0]) << 8 | Int(body[1])
+        // A frame is five packets; thousands would only make us decode and buffer junk.
+        guard count <= 32 else { return nil }
         var packets: [Data] = []
         var offset = 2
         for _ in 0..<count {
@@ -106,6 +108,11 @@ final class LiveCapture: @unchecked Sendable {
     private var packets: [Data] = []
     private var seq: UInt32 = 0
     private var ended = false
+    private var configObserver: NSObjectProtocol?
+    /// Set by `stop()`, on the main thread like the config-change handler that reads it.
+    private var stopped = false
+    /// The microphone went away mid-talk and couldn't be picked up again.
+    var onLost: (@Sendable () -> Void)?
 
     enum CaptureError: LocalizedError {
         case noMicrophone, noEncoder
@@ -126,11 +133,37 @@ final class LiveCapture: @unchecked Sendable {
     }
 
     func start() throws {
+        // AirPods switching to their headset mode, headphones plugged in, another input
+        // chosen: the engine stops and its format changes. Pick the new one up. Watched
+        // before starting: opening the microphone is what switches AirPods.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            // Not after a stop: it would start the microphone again for nobody.
+            guard let self, !self.stopped else { return }
+            self.engine.inputNode.removeTap(onBus: 0)
+            self.engine.stop()
+            do {
+                try self.tapAndStart()
+            } catch {
+                self.onLost?()
+            }
+        }
+        do {
+            try tapAndStart()
+        } catch {
+            if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+            configObserver = nil
+            throw error
+        }
+    }
+
+    private func tapAndStart() throws {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
               let resampler = AVAudioConverter(from: format, to: LiveFormat.pcm) else { throw CaptureError.noMicrophone }
-        self.resampler = resampler
+        queue.sync { self.resampler = resampler }
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self, let copy = buffer.copy() as? AVAudioPCMBuffer else { return }
             self.queue.async { self.encode(copy) }
@@ -141,6 +174,9 @@ final class LiveCapture: @unchecked Sendable {
 
     /// Sends what's left as the last frame.
     func stop() {
+        stopped = true
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         queue.async {
@@ -152,7 +188,8 @@ final class LiveCapture: @unchecked Sendable {
     }
 
     private func encode(_ buffer: AVAudioPCMBuffer) {
-        guard !ended, let resampler else { return }
+        // A buffer from before a device change, in the old format, would upset the converter.
+        guard !ended, let resampler, buffer.format == resampler.inputFormat else { return }
         let ratio = LiveFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let mono = AVAudioPCMBuffer(pcmFormat: LiveFormat.pcm, frameCapacity: capacity) else { return }
@@ -165,7 +202,9 @@ final class LiveCapture: @unchecked Sendable {
         }
         guard mono.frameLength > 0 else { return }
 
-        let out = AVAudioCompressedBuffer(format: LiveFormat.opus, packetCapacity: 8,
+        // Room for every packet in it: a tap buffer can hold up to 400 ms (20 packets).
+        let packetCapacity = max(8, AVAudioPacketCount(mono.frameLength / LiveFormat.framesPerPacket) + 2)
+        let out = AVAudioCompressedBuffer(format: LiveFormat.opus, packetCapacity: packetCapacity,
                                           maximumPacketSize: max(encoder.maximumOutputPacketSize, 1500))
         var given = false
         _ = encoder.convert(to: out, error: nil) { _, status in
@@ -207,6 +246,7 @@ final class LivePlayer {
         var pending: [UInt32: (packets: [Data], last: Bool)] = [:]
         var lastHeard = Date()
         var finished = false
+        var heardAny = false
         var skipWork: DispatchWorkItem?
 
         init?(box: String, key: SymmetricKey) {
@@ -225,23 +265,58 @@ final class LivePlayer {
 
     var isPlaying: Bool { !streams.isEmpty }
 
-    func begin(session: Data, key: Data, box: String) {
-        guard key.count == 32, streams[session] == nil, let stream = Stream(box: box, key: SymmetricKey(data: key)) else { return }
+    private var configObserver: NSObjectProtocol?
+
+    deinit {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+    }
+
+    init() {
+        // The output device changed (headphones in or out, another speaker chosen): the
+        // engine stops with everything on it. Start it again and carry on playing.
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.streams.isEmpty else { return }
+                self.engine.prepare()
+                guard (try? self.engine.start()) != nil else {
+                    for session in Array(self.streams.keys) { self.end(session) }
+                    return
+                }
+                for stream in self.streams.values { stream.node.play() }
+            }
+        }
+    }
+
+    /// Talks that finished lately: a repeat of their start that arrives late doesn't bring them back.
+    private var ended: [Data: Date] = [:]
+
+    /// True when the talk plays: started now, or already playing (a repeated start).
+    @discardableResult
+    func begin(session: Data, key: Data, box: String) -> Bool {
+        ended = ended.filter { Date().timeIntervalSince($0.value) < 30 }
+        // Already playing, if it's theirs: someone else naming the same session gets nothing.
+        if let existing = streams[session] { return existing.box == box }
+        guard ended[session] == nil, key.count == 32, let stream = Stream(box: box, key: SymmetricKey(data: key)) else {
+            return false
+        }
         // One voice per person: a new talk replaces one still open.
-        for (old, other) in streams where other.box == box { end(old) }
+        // The old one stays ended: a late repeat of its start mustn't replace this one.
+        for (old, other) in streams where other.box == box { end(old, finished: true) }
         engine.attach(stream.node)
         engine.connect(stream.node, to: engine.mainMixerNode, format: LiveFormat.pcm)
         if !engine.isRunning {
             engine.prepare()
             guard (try? engine.start()) != nil else {
                 engine.detach(stream.node)
-                return
+                return false
             }
         }
         stream.node.play()
         streams[session] = stream
         startWatchdog()
         for item in early.removeValue(forKey: session) ?? [] { receive(item.frame) }
+        return true
     }
 
     func receive(_ frame: Data) {
@@ -255,9 +330,18 @@ final class LivePlayer {
             }
             return
         }
-        guard !stream.finished, header.seq >= stream.nextSeq, let packets = LiveFrame.open(frame, key: stream.key) else { return }
+        // The last possible number never comes from a real talk, and counting past it would trap.
+        guard !stream.finished, header.seq >= stream.nextSeq, header.seq < .max,
+              let packets = LiveFrame.open(frame, key: stream.key) else { return }
         stream.lastHeard = Date()
+        // Joined mid-talk (a repeated start after a dropout): play from here, not from 0.
+        if !stream.heardAny {
+            stream.heardAny = true
+            stream.nextSeq = header.seq
+        }
         stream.pending[header.seq] = (packets, header.last)
+        // Far behind (a frame that never comes, or a sender skipping numbers): catch up.
+        if stream.pending.count > 64, let first = stream.pending.keys.min() { stream.nextSeq = first }
         drain(header.session)
     }
 
@@ -269,26 +353,36 @@ final class LivePlayer {
 
     private func drain(_ session: Data) {
         guard let stream = streams[session] else { return }
+        var advanced = false
         while let next = stream.pending.removeValue(forKey: stream.nextSeq) {
+            advanced = true
             stream.nextSeq += 1
             schedule(next.packets, on: stream)
             if next.last {
+                stream.skipWork?.cancel()
+                stream.skipWork = nil
                 stream.finished = true
                 // Done once what's queued has played.
                 let silence = AVAudioPCMBuffer(pcmFormat: LiveFormat.pcm, frameCapacity: 1)!
                 silence.frameLength = 1
                 stream.node.scheduleBuffer(silence) { [weak self] in
-                    DispatchQueue.main.async { self?.end(session) }
+                    DispatchQueue.main.async { self?.end(session, finished: true) }
                 }
                 return
             }
         }
-        stream.skipWork?.cancel()
-        stream.skipWork = nil
-        guard !stream.pending.isEmpty else { return }
-        // A gap: wait a moment for the missing frame, then go on without it.
+        // A gap: wait a moment for the missing frame, then go on without it. The wait
+        // runs from when the gap appeared: frames arriving behind it (every 100 ms)
+        // mustn't keep putting it off, or one lost frame would silence the whole talk.
+        if advanced || stream.pending.isEmpty {
+            stream.skipWork?.cancel()
+            stream.skipWork = nil
+        }
+        guard !stream.pending.isEmpty, stream.skipWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let stream = self.streams[session], let first = stream.pending.keys.min() else { return }
+            guard let self, let stream = self.streams[session] else { return }
+            stream.skipWork = nil
+            guard let first = stream.pending.keys.min() else { return }
             stream.nextSeq = first
             self.drain(session)
         }
@@ -326,8 +420,14 @@ final class LivePlayer {
         stream.node.scheduleBuffer(pcm)
     }
 
-    private func end(_ session: Data) {
+    /// `finished`: its last frame played. Only those stay ended: one the watchdog
+    /// stopped (a dropout) comes back when its start is repeated.
+    private func end(_ session: Data, finished: Bool = false) {
         guard let stream = streams.removeValue(forKey: session) else { return }
+        // Finished, or never got a single frame through (their frames don't reach us
+        // while their starts do): repeats of its start don't bring it back for a while,
+        // so the notch doesn't announce a silent talk over and over.
+        if finished || stream.finished || !stream.heardAny { ended[session] = Date() }
         stream.skipWork?.cancel()
         stream.node.stop()
         engine.detach(stream.node)
@@ -350,7 +450,10 @@ final class LivePlayer {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = Date()
-                for (session, stream) in self.streams where now.timeIntervalSince(stream.lastHeard) > 3 { self.end(session) }
+                // A finished talk ends when its queued audio has played (which can be
+                // seconds after its last frame came); only if that never happens, here.
+                for (session, stream) in self.streams
+                where now.timeIntervalSince(stream.lastHeard) > (stream.finished ? 30 : 3) { self.end(session) }
             }
         }
     }

@@ -40,7 +40,9 @@ struct ConversationView: View {
         }
         .padding(.bottom, 2)
         .onAppear { store.markRead(contact.box) }
-        .onChange(of: items.count) { _, _ in if isActive { store.markRead(contact.box) } }
+        .onChange(of: store.unread[contact.box]) { _, _ in if isActive { store.markRead(contact.box) } }
+        // Came in while the notch was closed with this conversation open.
+        .onChange(of: isActive) { _, active in if active { store.markRead(contact.box) } }
     }
 
     // MARK: Header
@@ -490,7 +492,8 @@ struct MessageRowModel: Identifiable, Equatable {
         var previous: ChatItem?
         for item in visible {
             let gap = previous.map { item.at.timeIntervalSince($0.at) } ?? .infinity
-            let stamp = gap > 15 * 60 ? item.at : nil
+            // Either way: a message that waited on the server can be older than the one above it.
+            let stamp = abs(gap) > 15 * 60 ? item.at : nil
             let tight = stamp == nil && previous?.fromMe == item.fromMe && gap < 120
             rows.append(MessageRowModel(item: item, stamp: stamp, tight: tight,
                                         showsStatus: item.id == lastMine || item.delivery == .failed))
@@ -620,7 +623,8 @@ private struct MessageRow: View {
             case .heard:
                 Text(item.kind == .voice ? "Heard" : "Seen")
             default:
-                Text("Delivered")
+                // On the server; it reaches their Mac when it's online.
+                Text("Sent")
             }
         }
         .font(.system(size: 9.5, weight: .semibold))

@@ -148,9 +148,8 @@ struct WalkieSettingsPane: View {
                 Text(reason).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            if store.status != .online {
-                Button("Reconnect", action: store.reconnect)
-            }
+            // Also when it says connected: it checks the mailbox again right away.
+            Button("Reconnect", action: store.reconnect)
         }
     }
 

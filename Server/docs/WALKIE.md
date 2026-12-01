@@ -145,6 +145,12 @@ signal from anyone else is dropped, so nobody can make your Mac speak unless you
 them there. Frames are played in `seq` order. A missing frame is waited for 250 ms, then
 skipped. A talk with no frames for 3 s ends.
 
+The speaker repeats the `live` signal every 1.5 s, so a listener that missed it, or
+ended the talk during a dropout, picks it up again. A listener playing a talk answers
+each one with a `live` signal carrying the same `ref` and no `key`. A speaker drops a
+listener whose Mac has answered before but hasn't for 4.5 s, and stops the talk when
+nobody is left. Clients from before this ignore the answer, and are never dropped.
+
 Because only the speaker and the listener know the key, a frame that opens came from the
 speaker. Each listener gets their own key, so one listener can't forge frames for another.
 Like signals, live audio has the protections in the next section. The server sees a session

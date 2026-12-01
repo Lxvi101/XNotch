@@ -131,6 +131,44 @@ final class LiveServerTests: XCTestCase {
         try await client.unregister(bob.mailbox, apiToken: token)
     }
 
+    /// A kick (network change, wake) drops the socket and connects again at once,
+    /// and the new socket asks for a resync, which picks up what came in meanwhile.
+    @MainActor
+    func testKickReconnectsAtOnceAndResyncs() async throws {
+        let client = try XCTUnwrap(WalkieClient(server: server))
+        let bob = try Mac(name: "Bob", server: server)
+        try await client.register(bob.mailbox, card: bob.card.base64, listed: false, apiToken: token)
+        var ups = 0, downs = 0, resyncs = 0
+        let listener = MailboxListener(client: client, mailbox: bob.mailbox) { event in
+            switch event {
+            case .connected(true): ups += 1
+            case .connected(false): downs += 1
+            case .resync: resyncs += 1
+            default: break
+            }
+        }
+        listener.start()
+        defer { listener.stop() }
+        try await waitFor { ups == 1 }
+        XCTAssertEqual(resyncs, 1)
+        listener.kick()
+        // Well inside the backoff it would otherwise wait.
+        try await waitFor(seconds: 3) { ups == 2 }
+        XCTAssertEqual(downs, 1)
+        XCTAssertEqual(resyncs, 2)
+        listener.stop()
+        try await client.unregister(bob.mailbox, apiToken: token)
+    }
+
+    @MainActor
+    private func waitFor(seconds: Double = 5, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            guard Date() < deadline else { return XCTFail("timed out") }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
     @MainActor
     private func waitUntilOnline(_ client: WalkieClient, _ mac: Mac) async throws {
         for _ in 0..<50 {

@@ -49,6 +49,7 @@ with comments. Empty values count as unset.
 | `RATE_LIMIT_PASSWORD_PER_MINUTE` / `RATE_LIMIT_PASSWORD_BURST` | `10` / `5` | Public POST/password attempts across all drop IDs, including invalid forms/drops. |
 | `RATE_LIMIT_API_PER_MINUTE` / `RATE_LIMIT_API_BURST` | `120` / `60` | API authentication and management, including uploads and invalid tokens. |
 | `RATE_LIMIT_RELAY_PER_MINUTE` / `RATE_LIMIT_RELAY_BURST` | `30` / `20` | Relay upgrade attempts, including invalid rooms/handshakes. |
+| `RATE_LIMIT_WALKIE_PER_MINUTE` / `RATE_LIMIT_WALKIE_BURST` | `3000` / `600` | Walkie mailbox traffic: posts, signals (live talk sends about ten a second per listener), presence, cards and the inbox. Registering and the directory use the API budget; listening sockets use the relay budget. Behind a reverse proxy, set `TRUSTED_PROXIES`, or every client shares one budget. |
 | `RATE_LIMIT_MAX_CLIENTS` | `10000` | Maximum tracked client IPs, 1 to 1000000. New clients receive `429` when full. |
 | `RATE_LIMIT_IDLE_SECONDS` | `900` | Idle expiry, 1 to 86400 seconds; must cover every bucket's full refill time. |
 | `PASSWORD_CONCURRENCY` | `4` | Shared Argon2 creation/verification slots, 1 to 64; no waiting queue. |
@@ -59,7 +60,7 @@ with comments. Empty values count as unset.
 Limits apply per client IP and per process. Each token bucket starts with `BURST`
 tokens, refills continuously at `PER_MINUTE`, and never exceeds `BURST`. Both values
 must be integers from 1 to 1000000. Public password posts consume both the public
-and password budgets; API and relay admission have their own budgets. Admission is
+and password budgets; API, relay and Walkie admission have their own budgets. Admission is
 checked before authentication, body parsing, storage access or WebSocket upgrades.
 
 - **Rejections** return JSON with **429**, a positive `Retry-After` in seconds, and

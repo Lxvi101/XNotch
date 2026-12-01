@@ -38,12 +38,21 @@ use crate::{AppState, SharedState};
 
 /// Longest public card a mailbox can publish (public keys, name, small avatar).
 pub const MAX_CARD_BYTES: usize = 96 * 1024;
+/// Largest body a signal or presence request may send. Both are read whole before
+/// any check, so this bounds what an unauthenticated request can make us buffer.
+/// A signal is at most 16 KiB; 64 presence entries are about 10 KiB.
+pub const MAX_SMALL_BODY: usize = 20 * 1024;
 /// Most mailboxes a single presence request may ask about.
 const MAX_PRESENCE_BOXES: usize = 64;
 const BOX_DOMAIN: &[u8] = b"XNotch Walkie box v1\0";
 const POST_DOMAIN: &[u8] = b"XNotch Walkie post v1\0";
 /// Server pings on listening sockets, so proxies keep them open.
 const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// A socket we heard nothing from (no pong, no ping) for this long is dead,
+/// even if TCP hasn't noticed yet: drop it so the mailbox stops showing online.
+const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+/// A write that can't get out this long (a dead peer, a full send buffer) ends the socket.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const EVENT_BACKLOG: usize = 64;
 
 /// A box id, a message id's random part or a credential: lowercase hex.
@@ -115,8 +124,11 @@ enum Event {
 struct LiveBox {
     record: WalkieBox,
     events: broadcast::Sender<Event>,
-    /// Messages waiting, as far as this process knows.
+    /// Messages waiting, as far as this process knows. Listing the mailbox resets it.
     pending: usize,
+    /// Uploads on their way in, each holding a place. Only `Slot` changes this, so
+    /// listing the mailbox (which sees stored messages only) can't wipe it.
+    in_flight: usize,
     /// When the last listener left; `None` while one is connected or never was.
     last_seen: Option<DateTime<Utc>>,
 }
@@ -124,7 +136,7 @@ struct LiveBox {
 impl LiveBox {
     fn new(record: WalkieBox, pending: usize) -> Self {
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
-        Self { record, events, pending, last_seen: None }
+        Self { record, events, pending, in_flight: 0, last_seen: None }
     }
 
     fn online(&self) -> bool {
@@ -179,21 +191,42 @@ impl Walkie {
         let cutoff = now - chrono::Duration::from_std(self.config.retention).unwrap_or(chrono::Duration::days(7));
         let ids: Vec<String> = self.boxes().keys().cloned().collect();
         let mut removed = 0;
+        let mut first_error = None;
         for id in ids {
-            let messages = storage.list_walkie_messages(&id).await?;
+            // One mailbox that can't be read doesn't stop the others being swept.
+            let messages = match storage.list_walkie_messages(&id).await {
+                Ok(messages) => messages,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                    continue;
+                }
+            };
             let mut left = messages.len();
             for (message, _) in messages {
                 if message_time(&message).is_none_or(|t| t < cutoff) {
-                    storage.delete_walkie_message(&id, &message).await?;
-                    removed += 1;
-                    left -= 1;
+                    match storage.delete_walkie_message(&id, &message).await {
+                        Ok(()) => {
+                            removed += 1;
+                            left -= 1;
+                        }
+                        Err(e) => {
+                            first_error.get_or_insert(e);
+                        }
+                    }
                 }
             }
             if let Some(entry) = self.boxes().get_mut(&id) {
                 entry.pending = left;
             }
         }
-        Ok(removed)
+        match first_error {
+            Some(e) if removed == 0 => Err(e),
+            Some(e) => {
+                tracing::warn!(error = %e, removed, "walkie sweep skipped some messages");
+                Ok(removed)
+            }
+            None => Ok(removed),
+        }
     }
 }
 
@@ -307,9 +340,11 @@ pub async fn unregister(
     check_secret(&id, headers.get("x-walkie-secret").and_then(|v| v.to_str().ok()))?;
     let storage = &state.storage;
     let _guard = storage.lock(&id).await;
-    storage.purge_walkie_box(&id).await.map_err(storage_error("failed to delete mailbox"))?;
+    // Gone from memory first, so a post finishing meanwhile finds no mailbox and
+    // cleans up after itself instead of leaving a message behind the purge.
     // Dropping the entry closes its event channel, which ends every listener.
     state.walkie.boxes().remove(&id);
+    storage.purge_walkie_box(&id).await.map_err(storage_error("failed to delete mailbox"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -365,6 +400,53 @@ struct Posted {
     delivered: bool,
 }
 
+/// Uploads one mailbox takes at once. More would only be someone holding places open.
+const MAX_UPLOADS_PER_BOX: usize = 16;
+/// An upload that sends nothing for this long is dropped, so a stalled sender can't
+/// keep a place forever.
+const UPLOAD_IDLE: Duration = Duration::from_secs(60);
+/// Nor can one that trickles: the whole upload gets this long (32 MiB at under 0.5 Mbit/s).
+const UPLOAD_DEADLINE: Duration = Duration::from_secs(10 * 60);
+
+/// Ends `stream` with an error if no chunk comes for `idle`, or it runs past `UPLOAD_DEADLINE`.
+fn idle_timeout<S, E>(
+    stream: S,
+    idle: Duration,
+) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, crate::storage::BoxError>> + Send>>
+where
+    S: futures_util::Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
+    E: Into<crate::storage::BoxError>,
+{
+    use futures_util::StreamExt;
+    let deadline = tokio::time::Instant::now() + UPLOAD_DEADLINE;
+    Box::pin(futures_util::stream::unfold(Some(stream), move |state| async move {
+        let mut stream = state?;
+        let wait = idle.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+        match tokio::time::timeout(wait, stream.next()).await {
+            Ok(Some(chunk)) => Some((chunk.map_err(Into::into), Some(stream))),
+            Ok(None) => None,
+            Err(_) => Some((Err("upload stalled".into()), None)),
+        }
+    }))
+}
+
+/// A place reserved in a mailbox for an upload on its way, given back unless it's stored.
+struct Slot {
+    state: SharedState,
+    id: String,
+    held: bool,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if self.held
+            && let Some(entry) = self.state.walkie.boxes().get_mut(&self.id)
+        {
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+        }
+    }
+}
+
 /// `POST /api/walkie/boxes/{box}/messages` (send token): stores a sealed message.
 pub async fn post_message(
     State(state): State<SharedState>,
@@ -380,24 +462,38 @@ pub async fn post_message(
     if declared.is_some_and(|len| len > max) {
         return Err(ApiError::PayloadTooLarge(max));
     }
+    // Take the slot before the upload, so uploads running side by side can't all
+    // squeeze past the limit. Given back if the upload doesn't make it.
     {
-        let boxes = state.walkie.boxes();
-        if boxes.get(&id).is_some_and(|b| b.pending >= state.walkie.config.max_pending) {
+        let mut boxes = state.walkie.boxes();
+        let Some(entry) = boxes.get_mut(&id) else { return Err(ApiError::NotFound("mailbox")) };
+        if entry.pending + entry.in_flight >= state.walkie.config.max_pending || entry.in_flight >= MAX_UPLOADS_PER_BOX {
             return Err(ApiError::TooManyRequests(60));
         }
+        entry.in_flight += 1;
     }
+    // Also when the sender hangs up mid-upload and this future is dropped.
+    let mut slot = Slot { state: state.clone(), id: id.clone(), held: true };
 
     let now = Utc::now();
     let message = new_message_id(now);
-    let size = match state.storage.write_walkie_message(&id, &message, body.into_data_stream(), max).await {
+    let body = idle_timeout(body.into_data_stream(), UPLOAD_IDLE);
+    let size = match state.storage.write_walkie_message(&id, &message, body, max).await {
         Ok(size) => size,
-        Err(WriteError::TooLarge) => return Err(ApiError::PayloadTooLarge(max)),
-        Err(WriteError::Body(e)) => return Err(ApiError::BadRequest(format!("failed to read request body: {e}"))),
-        Err(WriteError::Storage(e)) => return Err(ApiError::internal("failed to store message", e)),
+        Err(e) => {
+            return Err(match e {
+                WriteError::TooLarge => ApiError::PayloadTooLarge(max),
+                WriteError::Body(e) => ApiError::BadRequest(format!("failed to read request body: {e}")),
+                WriteError::Storage(e) => ApiError::internal("failed to store message", e),
+            });
+        }
     };
 
+    // Stored: the place moves from the upload to the message, until it's deleted.
+    slot.held = false;
     // `None`: unregistered while the body streamed.
     let delivered = state.walkie.boxes().get_mut(&id).map(|entry| {
+        entry.in_flight = entry.in_flight.saturating_sub(1);
         entry.pending += 1;
         entry.events.send(Event::Message { id: message.clone(), size }).is_ok()
     });
@@ -580,35 +676,41 @@ pub async fn listen(
     })
 }
 
+async fn send(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(message)).await, Ok(Ok(())))
+}
+
 async fn run_listener(mut socket: WebSocket, mut events: broadcast::Receiver<Event>) {
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.tick().await;
+    let mut last_heard = tokio::time::Instant::now();
     loop {
         tokio::select! {
             event = events.recv() => match event {
                 Ok(Event::Message { id, size }) => {
                     let text = serde_json::json!({ "type": "message", "id": id, "size": size }).to_string();
-                    if socket.send(Message::Text(text.into())).await.is_err() { return; }
+                    if !send(&mut socket, Message::Text(text.into())).await { return; }
                 }
                 Ok(Event::Signal(bytes)) => {
-                    if socket.send(Message::Binary(bytes)).await.is_err() { return; }
+                    if !send(&mut socket, Message::Binary(bytes)).await { return; }
                 }
                 // Fell behind: the client lists the mailbox to catch up.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let text = serde_json::json!({ "type": "resync" }).to_string();
-                    if socket.send(Message::Text(text.into())).await.is_err() { return; }
+                    if !send(&mut socket, Message::Text(text.into())).await { return; }
                 }
                 Err(broadcast::error::RecvError::Closed) => {
-                    let _ = socket.send(Message::Close(None)).await;
+                    let _ = send(&mut socket, Message::Close(None)).await;
                     return;
                 }
             },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => last_heard = tokio::time::Instant::now(),
             },
             _ = ping.tick() => {
-                if socket.send(Message::Ping(Bytes::new())).await.is_err() { return; }
+                if last_heard.elapsed() > SILENCE_LIMIT { return; }
+                if !send(&mut socket, Message::Ping(Bytes::new())).await { return; }
             }
         }
     }

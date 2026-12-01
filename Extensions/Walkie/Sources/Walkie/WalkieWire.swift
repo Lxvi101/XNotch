@@ -67,6 +67,8 @@ struct WireMessage: Codable, Sendable, Equatable {
 
 enum WireCodec {
     static let maxHeader = 512 * 1024
+    /// Most files one message carries.
+    static let maxFiles = 100
 
     enum Failure: Error { case malformed }
 
@@ -86,13 +88,16 @@ enum WireCodec {
         let message = try WalkieJSON.decoder.decode(WireMessage.self, from: body.subdata(in: 4..<(4 + length)))
         var offset = 4 + length
         var attachments: [Data] = []
+        // A header can list a lot of files in 512 KB; more than this is no real message.
+        guard (message.files?.count ?? 0) <= maxFiles else { throw Failure.malformed }
         let sizes: [Int] = switch message.kind {
         case .files: (message.files ?? []).map(\.size)
         case .voice: [body.count - offset]
         default: []
         }
         for size in sizes {
-            guard size >= 0, offset + size <= body.count else { throw Failure.malformed }
+            // Subtracting can't overflow; a huge size from a sender can't wrap around.
+            guard size >= 0, size <= body.count - offset else { throw Failure.malformed }
             attachments.append(body.subdata(in: offset..<(offset + size)))
             offset += size
         }

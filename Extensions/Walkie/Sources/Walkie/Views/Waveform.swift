@@ -64,7 +64,8 @@ struct NoteWaveform: View {
 
 enum Durations {
     static func clock(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
+        // A length from another Mac can be any number; Int(_:) traps on NaN or huge ones.
+        let total = seconds.isFinite ? Int(min(max(seconds, 0), 360_000).rounded(.down)) : 0
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

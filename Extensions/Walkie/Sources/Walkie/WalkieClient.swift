@@ -12,7 +12,7 @@ struct WalkieClient: Sendable {
             case .server(401, _): "The server didn't accept the credentials."
             case .server(404, _): "This server has no Walkie. Update it from the Server folder."
             case .server(413, _): "That's more than the server takes in one message."
-            case .server(429, _): "Their mailbox is full. Try again in a minute."
+            case .server(429, _): "The server is busy, or their mailbox is full. It goes again by itself."
             case .server(let status, let message): message.isEmpty ? "The server answered \(status)." : message
             case .unreadable: "The server's answer wasn't readable."
             case .badURL: "That server address doesn't look right."
@@ -231,6 +231,11 @@ private final class UploadProgress: NSObject, URLSessionTaskDelegate, @unchecked
 
 /// Keeps a listening socket open, reconnecting with backoff, and reports what
 /// arrives. Delivered on the main actor.
+///
+/// A socket can die without either side hearing about it (sleep, a new Wi-Fi,
+/// a NAT forgetting us). So the listener pings the server itself and drops a
+/// socket that stops answering, and `kick()` reconnects at once when the
+/// network or the Mac comes back.
 @MainActor
 final class MailboxListener {
     enum Event {
@@ -238,13 +243,25 @@ final class MailboxListener {
         case resync
         case signal(Data)
         case connected(Bool)
+        /// The socket couldn't be opened; `attempts` in a row so far. `missing`: the
+        /// server doesn't know the mailbox (a new or wiped server).
+        case failed(attempts: Int, missing: Bool)
     }
+
+    /// How often we ping, and how long an answer may take before the socket counts as dead.
+    static let pingInterval: TimeInterval = 15
+    static let pingTimeout: TimeInterval = 10
+    /// Longest wait for the upgrade and the first pong.
+    static let connectTimeout: TimeInterval = 15
 
     private let client: WalkieClient
     private let mailbox: MailboxKeys
     private let onEvent: @MainActor (Event) -> Void
     private var task: URLSessionWebSocketTask?
     private var loop: Task<Void, Never>?
+    private var pause: Task<Void, Never>?
+    private var backoff: TimeInterval = 1
+    private var failures = 0
 
     init(client: WalkieClient, mailbox: MailboxKeys, onEvent: @escaping @MainActor (Event) -> Void) {
         self.client = client
@@ -255,15 +272,27 @@ final class MailboxListener {
     func start() {
         guard loop == nil else { return }
         loop = Task { [weak self] in
-            var backoff: UInt64 = 1
             while !Task.isCancelled {
                 guard let self else { return }
                 let connectedAt = Date()
-                await self.runOnce()
-                self.onEvent(.connected(false))
-                // A socket that lived a while resets the backoff.
-                backoff = Date().timeIntervalSince(connectedAt) > 30 ? 1 : min(backoff * 2, 60)
-                try? await Task.sleep(nanoseconds: backoff * 1_000_000_000)
+                let (opened, missing) = await self.runOnce()
+                guard !Task.isCancelled else { return }
+                if opened {
+                    self.failures = 0
+                    self.onEvent(.connected(false))
+                    // A socket that lived a while resets the backoff.
+                    if Date().timeIntervalSince(connectedAt) > 30 { self.backoff = 1 }
+                } else {
+                    self.failures += 1
+                    self.onEvent(.failed(attempts: self.failures, missing: missing))
+                }
+                guard !Task.isCancelled else { return }
+                let wait = self.backoff
+                self.backoff = min(self.backoff * 2, 60)
+                let pause = Task { _ = try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                self.pause = pause
+                await pause.value
+                self.pause = nil
             }
         }
     }
@@ -271,27 +300,52 @@ final class MailboxListener {
     func stop() {
         loop?.cancel()
         loop = nil
+        pause?.cancel()
+        pause = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
     }
 
-    private func runOnce() async {
+    /// The network changed or the Mac woke: drop the socket, which may be dead
+    /// without knowing it, and connect again now instead of after the backoff.
+    func kick() {
+        guard loop != nil else { return }
+        backoff = 1
+        task?.cancel(with: .goingAway, reason: nil)
+        pause?.cancel()
+    }
+
+    /// Whether the socket opened, and if not, whether the server said there's no such mailbox.
+    private func runOnce() async -> (opened: Bool, missing: Bool) {
         let task = client.session.webSocketTask(with: client.listenRequest(mailbox))
         self.task = task
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            if self.task === task { self.task = nil }
+        }
         task.resume()
         // A ping answered means the upgrade went through and the socket is live.
-        let alive = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            task.sendPing { error in done.resume(returning: error == nil) }
-        }
-        guard alive, !Task.isCancelled else {
-            task.cancel(with: .goingAway, reason: nil)
-            return
+        guard await Self.ping(task, timeout: Self.connectTimeout), !Task.isCancelled else {
+            return (false, (task.response as? HTTPURLResponse)?.statusCode == 404)
         }
         onEvent(.connected(true))
-        // Anything that came in while we were away.
+        // Anything that came in while we were away (unless that just stopped us).
+        guard !Task.isCancelled else { return (true, false) }
         onEvent(.resync)
+        let heartbeat = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.pingInterval * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                if await !Self.ping(task, timeout: Self.pingTimeout) {
+                    // Ends the receive below.
+                    task.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+            }
+        }
+        defer { heartbeat.cancel() }
         while !Task.isCancelled {
-            guard let message = try? await task.receive() else { break }
+            guard let message = try? await task.receive(), !Task.isCancelled else { break }
             switch message {
             case .string(let text):
                 guard let data = text.data(using: .utf8),
@@ -306,6 +360,33 @@ final class MailboxListener {
                 break
             }
         }
-        task.cancel(with: .goingAway, reason: nil)
+        return (true, false)
+    }
+
+    /// True when the server answers a ping within `timeout`.
+    private static func ping(_ task: URLSessionWebSocketTask, timeout: TimeInterval) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            let once = Once()
+            task.sendPing { error in
+                if once.claim() { done.resume(returning: error == nil) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                if once.claim() { done.resume(returning: false) }
+            }
+        }
+    }
+}
+
+/// Lets exactly one of several racing callbacks through.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }

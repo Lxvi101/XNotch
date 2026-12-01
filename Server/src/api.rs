@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -42,9 +42,16 @@ pub fn router(state: SharedState) -> Router<SharedState> {
         .route("/walkie/boxes/{box}/card", get(walkie::card))
         .route("/walkie/boxes/{box}/messages", get(walkie::list_messages).post(walkie::post_message))
         .route("/walkie/boxes/{box}/messages/{id}", get(walkie::get_message).delete(walkie::delete_message))
-        .route("/walkie/boxes/{box}/signals", axum::routing::post(walkie::post_signal))
+        // These two read their whole body before checking anything: keep it small.
+        .route(
+            "/walkie/boxes/{box}/signals",
+            axum::routing::post(walkie::post_signal).layer(DefaultBodyLimit::max(walkie::MAX_SMALL_BODY)),
+        )
         .route("/walkie/boxes/{box}/listen", get(walkie::listen))
-        .route("/walkie/presence", axum::routing::post(walkie::presence))
+        .route(
+            "/walkie/presence",
+            axum::routing::post(walkie::presence).layer(DefaultBodyLimit::max(walkie::MAX_SMALL_BODY)),
+        )
 }
 
 async fn require_token(State(state): State<SharedState>, request: Request, next: Next) -> Response {
