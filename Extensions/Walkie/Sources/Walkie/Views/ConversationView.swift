@@ -517,6 +517,26 @@ struct MessageRowModel: Identifiable, Equatable {
 }
 
 extension ChatItem {
+    /// The words as a bubble shows them: no stray blank lines or spaces at either
+    /// end, and a run of blank lines kept to one, so paragraphs stay tidy.
+    /// Copy still takes the text exactly as it was sent.
+    var displayText: String {
+        Self.tidy(text ?? "")
+    }
+
+    static func tidy(_ text: String) -> String {
+        var lines: [Substring] = []
+        for var line in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
+            // Trailing spaces only: leading ones may be someone's indentation.
+            while let last = line.last, last.isWhitespace { line.removeLast() }
+            // No blank line first, and never two in a row.
+            if line.isEmpty, lines.last?.isEmpty ?? true { continue }
+            lines.append(line)
+        }
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return lines.joined(separator: "\n")
+    }
+
     /// What Copy puts on the clipboard: the message, a voice note's words, a to-do.
     var copyableText: String? {
         guard kind != .files, let text, !text.isEmpty else { return nil }
@@ -590,7 +610,7 @@ private struct MessageRow: View {
         case .voice: VoiceBubble(item: item, store: store, player: player, accent: accent)
         case .files: FilesBubble(item: item, store: store)
         case .text:
-            Text(Self.linked(item.text ?? ""))
+            Text(Self.linked(item.displayText))
                 .font(.system(size: 12.5))
                 .foregroundStyle(.white)
                 .tint(.white)
@@ -684,8 +704,8 @@ private struct VoiceBubble: View {
                     Circle().fill(.white).frame(width: 6, height: 6).transition(.scale)
                 }
             }
-            if let text = item.text, !text.isEmpty {
-                Text(text)
+            if !item.displayText.isEmpty {
+                Text(item.displayText)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(0.78))
                     .textSelection(.enabled)
@@ -814,9 +834,10 @@ private struct TodoCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(item.fromMe ? "\(contact.firstName) ticks this off" : "Tick it off; \(contact.firstName) sees it")
-                Text(item.text ?? "")
+                Text(item.displayText)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.white.opacity(done ? 0.45 : 0.95))
+                    .fixedSize(horizontal: false, vertical: true)
                     .strikethrough(done, color: .white.opacity(0.6))
                     .animation(.smooth(duration: 0.3), value: done)
             }

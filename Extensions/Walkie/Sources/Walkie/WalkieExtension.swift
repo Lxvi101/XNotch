@@ -222,7 +222,8 @@ final class WalkieExtension: XNotchExtension, NotchPageProviding, SettingsPanePr
             text = files.count == 1 ? files[0].name : "\(files.count) files"
         case .text:
             symbol = "text.bubble.fill"
-            text = item.text ?? ""
+            // A banner has one line or two: paragraphs run together there.
+            text = item.displayText.split(whereSeparator: \.isNewline).joined(separator: " ")
         case .todo:
             symbol = "checklist"
             text = "To-do: \(item.text ?? "")"

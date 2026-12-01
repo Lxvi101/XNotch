@@ -15,6 +15,9 @@ enum Stills {
         let ui = director.ui
         let now = Date()
         let masha = person("Masha Eremeeva", "masha-1")
+        // Long, multi-paragraph text: the bubbles must grow to fit it, never clip it.
+        let longNote = "What Levi still needs to do\n\nRedeploy the hosted server on the new main.\nRun agentware demo seed on it."
+        let longReply = "Sounds good. I can take the seed once the deploy is through, just ping me when the new main is live and I'll run it right away."
         store.demoSet(contacts: [masha, mira, jonas])
         store.demoSet(online: [masha.box])
         store.demoSet(chat: [
@@ -24,7 +27,9 @@ enum Stills {
                      text: "https://agents.trendsway.app/invite/Ln3P5X0A-LECY_W0GMGKGIql", delivery: .sent),
             ChatItem(id: "s4", fromMe: false, at: now.addingTimeInterval(-30), kind: .voice, text: "Got it, joining now. Give me two minutes.",
                      duration: 4.2, levels: levelsArray(4.2), audio: "x"),
-            ChatItem(id: "s5", fromMe: true, at: now.addingTimeInterval(-10), kind: .text, text: "Perfect 👍", delivery: .sent)
+            ChatItem(id: "s5", fromMe: true, at: now.addingTimeInterval(-10), kind: .text, text: "Perfect 👍", delivery: .sent),
+            ChatItem(id: "s6", fromMe: false, at: now.addingTimeInterval(-8), kind: .text, text: longReply),
+            ChatItem(id: "s7", fromMe: true, at: now.addingTimeInterval(-5), kind: .text, text: longNote + "\n\n\n", delivery: .sent)
         ], for: masha.box)
         store.demoSet(chat: [], for: mira.box)
 
@@ -55,6 +60,12 @@ enum Stills {
                     many.append(ChatItem(id: "m\(i)", fromMe: i % 3 == 0, at: now.addingTimeInterval(Double(i - 12) * 60),
                                          kind: .text, text: "Message number \(i + 1)", delivery: .sent))
                 }
+                many.append(ChatItem(id: "long-in", fromMe: false, at: now.addingTimeInterval(-40), kind: .text, text: longReply))
+                many.append(ChatItem(id: "long-voice", fromMe: false, at: now.addingTimeInterval(-30), kind: .voice,
+                                     text: "Quick one before the call: the deck is in the shared folder, slides four to nine are new, and I left notes on the pricing page.",
+                                     duration: 9.1, levels: levelsArray(9.1), audio: "x"))
+                many.append(ChatItem(id: "long-out", fromMe: true, at: now.addingTimeInterval(-20), kind: .text, text: longNote,
+                                     delivery: .sent))
                 store.demoSet(chat: many, for: masha.box)
                 let model = MenuBarModel()
                 model.revealed = Set(many.map(\.id))

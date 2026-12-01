@@ -326,6 +326,28 @@ extension EnvironmentValues {
     }
 }
 
+/// A message bubble's outline: a pill while the text fits on one line, then a
+/// rounded rectangle with modest corners, so tall text never runs into round
+/// ends however long it gets.
+struct BubbleShape: InsettableShape {
+    var cornerRadius: CGFloat = 18
+    private var inset: CGFloat = 0
+
+    init(cornerRadius: CGFloat = 18) { self.cornerRadius = cornerRadius }
+
+    func path(in rect: CGRect) -> Path {
+        let rect = rect.insetBy(dx: inset, dy: inset)
+        if rect.height / 2 <= cornerRadius { return Capsule(style: .continuous).path(in: rect) }
+        return RoundedRectangle(cornerRadius: max(0, cornerRadius - inset), style: .continuous).path(in: rect)
+    }
+
+    func inset(by amount: CGFloat) -> BubbleShape {
+        var shape = self
+        shape.inset += amount
+        return shape
+    }
+}
+
 /// XNotch's glass in three depths: the composer, your bubbles (dark) and
 /// theirs (lighter, the desktop showing more).
 struct PanelGlass<S: InsettableShape>: View {
@@ -446,6 +468,9 @@ struct FloatingConversation: View {
     /// Room inside the scroll view for the bubbles' shadows, which it would clip.
     private static let shadowRoom: CGFloat = 16
     private static let spacing: CGFloat = 8
+    /// The most the bubbles may take, so long messages leave the composer room in
+    /// the panel (`MenuBarController.panelSize`); past it they scroll.
+    private static let tallest: CGFloat = 400
     /// What was there when the conversation opened: only messages after it pop in.
     @State private var openedWith: Set<String>?
     @State private var rowHeights: [String: CGFloat] = [:]
@@ -459,12 +484,12 @@ struct FloatingConversation: View {
     private func viewport(for items: [ChatItem]) -> CGFloat {
         let recent = items.suffix(Self.shown)
         let rows = recent.reduce(0) { $0 + (rowHeights[$1.id] ?? 0) }
-        return rows + CGFloat(max(0, recent.count - 1)) * Self.spacing + 2 * Self.shadowRoom
+        return min(rows + CGFloat(max(0, recent.count - 1)) * Self.spacing + 2 * Self.shadowRoom, Self.tallest)
     }
 
     var body: some View {
         let items = items
-        let scrolls = items.count > Self.shown
+        let scrolls = items.count > Self.shown || viewport(for: items) >= Self.tallest
         VStack(spacing: Self.spacing) {
             if !items.isEmpty {
                 ScrollViewReader { proxy in
@@ -590,13 +615,14 @@ private struct FloatingBubble: View {
     private var content: some View {
         switch item.kind {
         case .text:
-            Text(item.text ?? "")
+            // All of it, however long: the bubble grows to fit and the list scrolls.
+            Text(item.displayText)
                 .font(.system(size: 13.5))
-                .lineLimit(4)
                 .textSelection(.enabled)
-                .padding(.horizontal, 16)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 15)
                 .padding(.vertical, 9)
-                .background { PanelGlass(shape: Capsule(), tone: item.fromMe ? .dark : .light) }
+                .background { PanelGlass(shape: BubbleShape(), tone: item.fromMe ? .dark : .light) }
                 .frame(maxWidth: 300, alignment: item.fromMe ? .trailing : .leading)
         case .voice:
             VoiceBubble(item: item, store: store, player: store.player)
@@ -623,13 +649,15 @@ private struct FloatingBubble: View {
             HStack(spacing: 8) {
                 Image(systemName: item.done == true ? "checkmark.circle.fill" : "circle.dotted")
                     .font(.system(size: 14, weight: .medium))
-                Text(item.text ?? "")
+                Text(item.displayText)
                     .font(.system(size: 13.5))
                     .strikethrough(item.done == true)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background { PanelGlass(shape: Capsule(), tone: item.fromMe ? .dark : .light) }
+            .background { PanelGlass(shape: BubbleShape(), tone: item.fromMe ? .dark : .light) }
+            .frame(maxWidth: 300, alignment: item.fromMe ? .trailing : .leading)
         }
     }
 }
@@ -656,11 +684,11 @@ private struct VoiceBubble: View {
                 NoteWaveform(levels: item.levels ?? [], progress: playing ? player.progress : 0, bars: 26, tint: .white)
                     .frame(width: 96, height: 14)
             }
-            if let text = item.text, !text.isEmpty {
-                Text(text)
+            if !item.displayText.isEmpty {
+                Text(item.displayText)
                     .font(.system(size: 11))
                     .opacity(0.6)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 16)
