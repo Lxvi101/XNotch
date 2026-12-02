@@ -459,8 +459,9 @@ struct FloatingConversation: View {
     let actions: ComposerActions
 
     static let width: CGFloat = 372
-    /// How far the blurred desktop reaches beyond the bubbles before it has faded out.
-    static let backdropReach: CGFloat = 64
+    /// How far the blurred desktop reaches beyond the bubbles before it has
+    /// faded out. The panel is sized from it (`MenuBarController.panelSize`).
+    static let backdropReach: CGFloat = 60
     /// The newest few fill the view when it opens; older ones are a scroll up.
     private static let shown = 4
     /// How far back you can scroll.
@@ -1017,36 +1018,39 @@ private struct DotField: View {
 
 // MARK: Backdrop
 
-/// The desktop behind the conversation, blurred most behind the bubbles and
-/// fading to nothing toward the edges, so they read on any wallpaper and no
-/// edge shows where the effect stops. It frosts light in Light Mode and dims
-/// dark in Dark Mode: a dark cloud over the white windows of Light Mode reads
-/// as a grey smudge, and a light one over dark windows as milky haze.
+/// The desktop behind the conversation, blurred fully behind the bubbles and
+/// less and less toward the edges, until it's sharp where the effect stops, so
+/// they read on any wallpaper and no edge shows. A true progressive blur, the
+/// way Control Center draws its own (see `ProgressiveBlur`): the radius falls
+/// off, not the opacity of one blur, so the desktop never shows twice. Colour
+/// and brightness stay untouched, with no tint, so it's the same in Light and
+/// Dark Mode: a light, minimal blur that only calms what's behind the bubbles.
 private struct ProgressiveBackdrop: View {
     @Environment(\.walkieGlassFallback) private var fallback
     @StateObject private var system = SystemAppearance()
+    private let reach = FloatingConversation.backdropReach
 
     var body: some View {
         let light = !system.isDark
-        ZStack {
-            if !fallback {
-                BackdropBlur(dark: !light)
-                if !light {
-                    // A second pass on a tighter falloff, so the blur deepens toward the middle.
-                    BackdropBlur(dark: true).mask { falloff(solid: 0.25) }
-                }
-            }
-            if !light || fallback {
+        Group {
+            if fallback {
                 LinearGradient(colors: [.black.opacity(0.36), .black.opacity(0.24)], startPoint: .top, endPoint: .bottom)
+                    .mask { falloff(solid: 0.5) }
+            } else {
+                // Like Control Center, it comes in later at the top, where older
+                // messages dissolve, and eases past the edges so no rim shows.
+                ProgressiveBlur(radius: 3,
+                                feather: EdgeInsets(top: reach + 89, leading: reach + 92, bottom: reach + 28, trailing: reach + 92),
+                                falloff: 8,
+                                dark: !light)
             }
         }
-        .mask { falloff(solid: 0.5) }
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 0.3), value: light)
     }
 
     /// Opaque over the inner `solid` part, then easing to clear at the edges,
-    /// drawn as gradients so every renderer shows the same soft falloff.
+    /// for renderers that can't see behind the window.
     private func falloff(solid: CGFloat) -> some View {
         EllipticalGradient(stops: [.init(color: .white, location: 0),
                                    .init(color: .white, location: solid),
@@ -1077,24 +1081,6 @@ private final class SystemAppearance: ObservableObject {
 
     private static var current: Bool {
         NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-    }
-}
-
-private struct BackdropBlur: NSViewRepresentable {
-    let dark: Bool
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .fullScreenUI
-        view.blendingMode = .behindWindow
-        view.state = .active
-        updateNSView(view, context: context)
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        let name: NSAppearance.Name = dark ? .darkAqua : .aqua
-        if view.appearance?.name != name { view.appearance = NSAppearance(named: name) }
     }
 }
 

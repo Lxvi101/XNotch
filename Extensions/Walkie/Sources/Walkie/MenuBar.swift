@@ -30,7 +30,7 @@ final class MenuBarController {
     private var dropTracking: Timer?
 
     /// Wide and tall enough that the feathered backdrop fades out before the window's edge.
-    static let panelSize = CGSize(width: 540, height: 640)
+    static let panelSize = CGSize(width: FloatingConversation.width + 2 * FloatingConversation.backdropReach, height: 640)
 
     private var barHeight: CGFloat { NSStatusBar.system.thickness }
 
