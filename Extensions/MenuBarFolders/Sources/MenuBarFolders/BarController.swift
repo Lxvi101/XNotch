@@ -90,10 +90,14 @@ final class BarController: NSObject {
             try? await Task.sleep(for: .milliseconds(300))
             await waitForAccessibility()
             guard !stopped else { return }
-            // Filed icons are all in view at launch, with no divider yet; the
-            // first check puts one in and hides them. At login most apps start
-            // after XNotch and add their icons over the next minute, each
-            // wherever it likes, which the watch catches.
+            // Filed icons are all in view at launch, with no divider yet.
+            // Usually they still sit together where the last divider left
+            // them, and one made in place hides them at once. Anything that
+            // has to be dragged waits for the first check, which runs when
+            // the user is idle. At login most apps start after XNotch and add
+            // their icons over the next minute, each wherever it likes, which
+            // the watch catches.
+            enqueue { [weak self] in await self?.hideInPlace() }
             watchBar()
             scheduleCheck(after: 0)
         }
@@ -238,7 +242,7 @@ final class BarController: NSObject {
     /// icon's place, so nothing on the bar moves. Saved positions only place
     /// an item when it's made, and other apps' go stale, so where it lands is
     /// checked; a miss is Command-dragged into place, twice at most.
-    private func stageDivider(excluding excluded: Set<String> = []) async -> (item: NSStatusItem, bar: BarItem)? {
+    private func stageDivider(excluding excluded: Set<String> = [], drags maxDrags: Int = 2) async -> (item: NSStatusItem, bar: BarItem)? {
         await waitForBarToSettle()
         guard var target = boundary(excluding: excluded) else { return nil }
         dividerGeneration += 1
@@ -272,7 +276,7 @@ final class BarController: NSObject {
         var seated = isSeated()
         DebugLog.write("divider made beside \(target.window): in place=\(seated) at \(WindowServer.bounds(of: item.windowID)?.minX ?? -1)")
         var attempt = 0
-        while !seated && attempt < 2 {
+        while !seated && attempt < maxDrags {
             attempt += 1
             let drop = dividerDrop(before: target.window)
             let moved = await mover.move(item, to: drop.side, of: drop.window)
@@ -533,6 +537,29 @@ final class BarController: NSObject {
         for item in showing() {
             await mover.move(item, to: .left, of: staged.bar.windowID)
         }
+        commit(staged)
+    }
+
+    /// Hides the filed icons in view without moving any of them, when they're
+    /// all left of everything that stays, as the last divider left them. It
+    /// touches neither the pointer nor the keyboard, so unlike the moves it
+    /// needn't wait for the user to be idle: after a relaunch, such as an
+    /// update, the icons are hidden again within a second.
+    private func hideInPlace() async {
+        guard canMoveItems, dividerBounds == nil, revealed == nil else { return }
+        await waitForBarToSettle()
+        let filed = store.filedIDs
+        let strays = BarItem.current().filter { filed.contains($0.id) && $0.isMovable && $0.bounds.minX > 0 && $0.bounds.width > 0 }
+        guard !strays.isEmpty, let first = boundary(),
+              strays.allSatisfy({ $0.bounds.maxX <= first.bounds.minX + 1 }),
+              let staged = await stageDivider(drags: 0) else { return }
+        guard let mine = WindowServer.bounds(of: staged.bar.windowID),
+              strays.allSatisfy({ $0.liveBounds().midX < mine.midX }) else {
+            DebugLog.write("hide in place: divider landed among the filed icons")
+            NSStatusBar.system.removeStatusItem(staged.item)
+            return
+        }
+        DebugLog.write("hide in place: \(strays.count) icons")
         commit(staged)
     }
 
