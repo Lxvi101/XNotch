@@ -19,16 +19,34 @@ struct DrivesPage: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(KitStyle.tertiaryText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let drive = blockedDrive, let blockage = monitor.blocked[drive.id] {
+                BusyDrivePanel(drive: drive, blockage: blockage, isEjecting: monitor.ejecting.contains(drive.id),
+                               onQuit: { `extension`?.quit($0, of: drive) },
+                               onRetry: { `extension`?.eject(drive) },
+                               onForce: { `extension`?.forceEject(drive) },
+                               onDismiss: { `extension`?.dismissBlockage(drive) })
+                    .padding(.horizontal, 2)
+                    .padding(.top, 6)
+                    .id(drive.id)
+                    .transition(.asymmetric(insertion: .scale(scale: 0.92, anchor: .top).combined(with: .opacity),
+                                            removal: .opacity))
             } else {
                 cards
+                    .transition(.opacity)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .animation(KitMotion.content, value: monitor.drives.map(\.id))
+        .animation(KitMotion.shell, value: blockedDrive?.id)
         // Free space changes while the drive is in use; read it again on opening.
         .onChange(of: isActive) { _, active in
-            if active { monitor.reload() }
+            if active { monitor.reload() } else { `extension`?.pageDidHide() }
         }
+    }
+
+    /// One busy drive at a time, the first in the row.
+    private var blockedDrive: Drive? {
+        monitor.drives.first { monitor.blocked[$0.id] != nil }
     }
 
     /// Up to two drives share the width; more scroll.

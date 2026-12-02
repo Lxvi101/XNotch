@@ -19,6 +19,11 @@ final class DrivesExtension: XNotchExtension {
     private var host: ExtensionHost?
     /// Whether XNotch last saw the page: it's only there while a drive is.
     private var showsPage = false
+    /// Whether a busy drive is asking what to do, and whether the page grew to list what's using it.
+    private var showsBlockage = false
+    private var pageIsTall = false
+    /// The notch is held open while an eject is under way or a busy drive asks what to do.
+    private var holdsNotch = false
 
     func activate(host: ExtensionHost) throws {
         self.host = host
@@ -26,6 +31,8 @@ final class DrivesExtension: XNotchExtension {
         monitor.onChange = { [weak self] in self?.drivesChanged() }
         monitor.onConnect = { [weak self] drive in self?.announce(drive) }
         monitor.onEjected = { [weak self] drive in self?.ejected(drive) }
+        monitor.onBusyChange = { [weak self] in self?.busyChanged() }
+        monitor.isShown = { [weak self] in self?.host?.notch.isOpen ?? false }
         monitor.start()
         host.log.info("Drives activated")
     }
@@ -35,7 +42,11 @@ final class DrivesExtension: XNotchExtension {
         monitor.onChange = nil
         monitor.onConnect = nil
         monitor.onEjected = nil
+        monitor.onBusyChange = nil
+        if holdsNotch { (host?.notch as? NotchHolding)?.holdOpen(false) }
+        holdsNotch = false
         showsPage = false
+        showsBlockage = false
         host = nil
     }
 
@@ -58,6 +69,42 @@ final class DrivesExtension: XNotchExtension {
 
     func ejectAll() {
         monitor.drives.forEach(eject)
+    }
+
+    func forceEject(_ drive: Drive) {
+        host?.feedback.tick()
+        monitor.forceEject(drive)
+    }
+
+    func quit(_ user: DiskUser, of drive: Drive) {
+        host?.feedback.tick()
+        monitor.quit(user, of: drive)
+    }
+
+    func dismissBlockage(_ drive: Drive) {
+        monitor.dismissBlockage(drive)
+    }
+
+    /// The page went away, by a click outside or another page: stop asking about busy drives.
+    func pageDidHide() {
+        monitor.dismissAllBlockages()
+    }
+
+    private func busyChanged() {
+        let busy = monitor.isBusy
+        if busy != holdsNotch {
+            holdsNotch = busy
+            (host?.notch as? NotchHolding)?.holdOpen(busy)
+        }
+        let blocked = !monitor.blocked.isEmpty, tall = monitor.blockageNeedsRoom
+        if blocked != showsBlockage || tall != pageIsTall {
+            let newlyBlocked = blocked && !showsBlockage
+            showsBlockage = blocked
+            pageIsTall = tall
+            host?.notch.pagesDidChange()
+            // An eject the user is waiting on came back busy after the notch closed: show why.
+            if newlyBlocked, host?.notch.isOpen == false { host?.notch.open(page: Self.pageID) }
+        }
     }
 
     private func drivesChanged() {
@@ -93,7 +140,8 @@ final class DrivesExtension: XNotchExtension {
 extension DrivesExtension: NotchPageProviding {
     var pages: [NotchPageDescriptor] {
         guard showsPage else { return [] }
-        return [NotchPageDescriptor(id: Self.pageID, title: "Drives", symbol: "externaldrive.fill")]
+        return [NotchPageDescriptor(id: Self.pageID, title: "Drives", symbol: "externaldrive.fill",
+                                    contentHeight: pageIsTall ? 136 : 98)]
     }
 
     func makePageView(for page: NotchPageDescriptor, context: NotchPageContext) -> AnyView {

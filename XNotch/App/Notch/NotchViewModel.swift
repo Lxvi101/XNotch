@@ -90,6 +90,8 @@ final class NotchViewModel: ObservableObject {
     /// Whether this display last fed the shared extension pointer.
     private var publishesPointer = false
     private var collapseWork: DispatchWorkItem?
+    /// Extensions waiting on an answer the user asked for; the notch stays open for them.
+    private var holds: Set<ExtensionID> = []
     private var trayWingsWork: DispatchWorkItem?
     private var headphonesWork: DispatchWorkItem?
     private var alertWork: DispatchWorkItem?
@@ -918,10 +920,20 @@ final class NotchViewModel: ObservableObject {
 
     // MARK: Collapse
 
+    func setHold(_ held: Bool, from id: ExtensionID) {
+        if held {
+            holds.insert(id)
+            cancelCollapse()
+        } else if holds.remove(id) != nil, holds.isEmpty, surface == .open, !isPointerInside, !isDraggingOut {
+            scheduleCollapse()
+        }
+    }
+
     private func scheduleCollapse() {
         cancelCollapse()
+        guard holds.isEmpty else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !isPointerInside, !isDraggingOut else { return }
+            guard let self, !isPointerInside, !isDraggingOut, holds.isEmpty else { return }
             close()
         }
         collapseWork = work

@@ -192,6 +192,10 @@ extension NotchDisplays: ExtensionNotchDriver {
     func stopWatching(farewell: NotchEyesMood?, from id: ExtensionID) {
         for model in models { model.stopWatching(farewell: farewell.map(NotchEyes.Expression.init), from: id) }
     }
+
+    func holdOpen(_ held: Bool, from id: ExtensionID) {
+        for model in models { model.setHold(held, from: id) }
+    }
 }
 
 extension NotchEyes.Expression {

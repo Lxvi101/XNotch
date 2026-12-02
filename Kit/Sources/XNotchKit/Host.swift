@@ -168,6 +168,17 @@ public protocol NotchEyesWatching: AnyObject {
     func stopWatching(farewell: NotchEyesMood?)
 }
 
+/// Keeps the open notch from folding away by itself while the extension waits
+/// on something the user asked for, or asks them something (API 1.12.0).
+/// XNotch's `NotchControl` adopts it: `host.notch as? NotchHolding`. A click
+/// outside still closes it; the hold ends when released or when the extension
+/// is switched off.
+@MainActor
+public protocol NotchHolding: AnyObject {
+    /// While true, moving the pointer away doesn't close the open notch.
+    func holdOpen(_ held: Bool)
+}
+
 /// The shelf, for extensions that bring files to it.
 @MainActor
 public protocol ShelfAccess: AnyObject {

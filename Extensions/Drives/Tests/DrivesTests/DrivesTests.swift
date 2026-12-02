@@ -65,4 +65,40 @@ final class DrivesTests: XCTestCase {
         XCTAssertTrue(DriveFormat.bytes(940_000_000).hasPrefix("940"))
         XCTAssertTrue(DriveFormat.bytes(1_200_000_000_000).hasSuffix(" TB"))
     }
+
+    // MARK: Who's using a drive
+
+    func testPathsInsideAVolume() {
+        XCTAssertTrue(DiskUsers.isInside("/Volumes/USB/photo.jpg", volume: "/Volumes/USB"))
+        XCTAssertTrue(DiskUsers.isInside("/Volumes/USB", volume: "/Volumes/USB"))
+        XCTAssertFalse(DiskUsers.isInside("/Volumes/USB 2/photo.jpg", volume: "/Volumes/USB"))
+    }
+
+    func testHelpersBelongToTheirApp() {
+        XCTAssertEqual(DiskUsers.enclosingApp("/Applications/Foo.app/Contents/Helpers/bar")?.path, "/Applications/Foo.app")
+        XCTAssertNil(DiskUsers.enclosingApp("/usr/bin/vim"))
+    }
+
+    func testFindsThisProcessesOpenFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("held.txt")
+        try Data("x".utf8).write(to: file)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let open = DiskUsers.openFiles(pid: getpid(), volume: DiskUsers.canonical(folder.path))
+        XCTAssertEqual(open.map { ($0 as NSString).lastPathComponent }, ["held.txt"])
+    }
+
+    func testForceIsOfferedOnceNothingQuittableIsLeft() {
+        var blockage = DriveBlockage()
+        XCTAssertFalse(blockage.offersForce, "not while still looking")
+        blockage.isScanning = false
+        XCTAssertTrue(blockage.offersForce, "nothing found")
+        blockage.users = [DiskUser(pid: 1, name: "Preview", appURL: nil, isQuittable: true, detail: nil)]
+        XCTAssertFalse(blockage.offersForce, "quit the app first")
+        blockage.users = [DiskUser(pid: 2, name: "mds", appURL: nil, isQuittable: false, detail: nil)]
+        XCTAssertTrue(blockage.offersForce, "only something the user can't quit")
+    }
 }
