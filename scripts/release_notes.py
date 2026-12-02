@@ -7,8 +7,11 @@
 The format (also parsed by ChangelogPane.swift): a summary paragraph, then sections.
 A section starts with `## Title`, may have a hero image `![alt](<version>/name.jpg)`
 relative to releases/, then paragraphs and `- ` bullets, blank lines between blocks.
-Images are served from the release's tag, so they exist once it's published.
+On GitHub, images are served from the release's tag, so they exist once it's published.
+In the update dialog they're embedded as data: URLs: Sparkle blocks every outside
+resource in release notes when the appcast is signed, so linked images show up black.
 """
+import base64
 import html
 import json
 import pathlib
@@ -22,6 +25,13 @@ IMAGE = re.compile(r"^!\[([^\]]*)\]\(([^)\s]+)\)$")
 def image_url(path: str, version: str) -> str:
     repository = json.loads((ROOT / "release.json").read_text())["repository"]
     return f"https://raw.githubusercontent.com/{repository}/v{version}/releases/{path}"
+
+
+def embedded(path: str) -> str:
+    """The image inline, as Sparkle's dialog loads nothing from the network."""
+    data = (ROOT / "releases" / path).read_bytes()
+    kind = {".png": "png", ".gif": "gif", ".webp": "webp"}.get(pathlib.Path(path).suffix.lower(), "jpeg")
+    return f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
 
 
 def safe(path: str) -> bool:
@@ -110,7 +120,7 @@ def to_html(version: str, markdown: str) -> str:
         if kind == "image":
             alt, path = value
             # The hero goes first in its section.
-            parts.append(f"<img src='{html.escape(image_url(path, version))}' alt='{html.escape(alt)}'>")
+            parts.append(f"<img src='{embedded(path)}' alt='{html.escape(alt)}'>")
         elif kind == "bullets":
             parts.append("<ul>" + "".join(f"<li>{inline(item)}</li>" for item in value) + "</ul>")
         else:
