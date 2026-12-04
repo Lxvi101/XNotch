@@ -10,6 +10,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,6 +54,9 @@ pub struct Storage {
     relay_rooms: Path,
     walkie_boxes: Path,
     walkie_mail: Path,
+    /// DATA_DIR for local storage, whose folders outlive aborted uploads (see
+    /// [`Self::prune_empty_dirs`]); `None` on S3, which has no folders.
+    local_root: Option<PathBuf>,
     /// Striped locks that serialize metadata read-modify-write per drop.
     locks: Vec<Mutex<()>>,
 }
@@ -66,6 +70,7 @@ impl Storage {
             relay_rooms: root.clone().join("relay").join("rooms"),
             walkie_boxes: root.clone().join("walkie").join("boxes"),
             walkie_mail: root.join("walkie").join("mail"),
+            local_root: None,
             locks: (0..LOCK_STRIPES).map(|_| Mutex::new(())).collect(),
         }
     }
@@ -83,7 +88,9 @@ impl Storage {
                 let store = LocalFileSystem::new_with_prefix(data_dir)
                     .map_err(|e| format!("cannot open DATA_DIR {}: {e}", data_dir.display()))?
                     .with_automatic_cleanup(true);
-                Ok(Self::new(Arc::new(store), None))
+                let mut storage = Self::new(Arc::new(store), None);
+                storage.local_root = Some(data_dir.clone());
+                Ok(storage)
             }
             StorageConfig::S3 {
                 bucket,
@@ -229,6 +236,9 @@ impl Storage {
                 if let Err(abort) = writer.abort().await {
                     tracing::warn!(drop = id, error = %abort, "failed to abort upload");
                 }
+                // A drop deleted while this body streamed (the client gave up
+                // and removed it) couldn't take this folder with it then.
+                self.prune_empty_dirs(id).await;
                 Err(e)
             }
         }
@@ -261,7 +271,29 @@ impl Storage {
     /// object under its directory (including files missing from the metadata).
     pub async fn purge(&self, id: &str) -> Result<()> {
         ignore_not_found(self.store.delete(&self.meta_path(id)).await)?;
-        self.delete_objects(id, None).await
+        self.delete_objects(id, None).await?;
+        self.prune_empty_dirs(id).await;
+        Ok(())
+    }
+
+    /// Removes a drop's folders on local storage once they are empty.
+    ///
+    /// object_store removes folders as it deletes the last object in them, but
+    /// an aborted upload only removes its temporary file: the `files/` folder
+    /// it made stays, and keeps the drop's folder (which listings then report
+    /// as a drop) alive. Only empty folders go, so a drop still in use is
+    /// untouched; a write racing this recreates its folder.
+    async fn prune_empty_dirs(&self, id: &str) {
+        let Some(root) = &self.local_root else { return };
+        let dir = root.join(self.drop_dir(id).as_ref());
+        let pruned = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir(dir.join("files"));
+            let _ = std::fs::remove_dir(&dir);
+        })
+        .await;
+        if let Err(e) = pruned {
+            tracing::warn!(drop = id, error = %e, "failed to prune empty folders");
+        }
     }
 
     /// Deletes objects under a drop's directory, optionally only those last
@@ -321,7 +353,11 @@ impl Storage {
                     removed += 1;
                 }
                 Ok(Some(_)) => {}
-                Ok(None) => self.delete_objects(&id, Some(now - ORPHAN_GRACE)).await?,
+                Ok(None) => {
+                    self.delete_objects(&id, Some(now - ORPHAN_GRACE)).await?;
+                    // Also clears folders left by aborted uploads before pruning existed.
+                    self.prune_empty_dirs(&id).await;
+                }
                 Err(e) => tracing::warn!(drop = %id, error = %e, "skipping drop with unreadable metadata"),
             }
         }

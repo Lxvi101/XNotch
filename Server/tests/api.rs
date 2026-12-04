@@ -348,6 +348,69 @@ async fn streams_large_uploads_and_ranges() {
     assert_eq!(part.body.as_ref(), &data[start..]);
 }
 
+/// A client that gives up mid-upload deletes its drop while the body is still
+/// streaming. Neither order of abort and delete may leave folders behind:
+/// listings would report them as a drop forever.
+#[tokio::test]
+async fn aborted_uploads_leave_no_folders() {
+    let h = harness(&[]);
+
+    // Aborted alone: the drop stays, but not the folder its file was going into.
+    let kept = h.create(json!({})).await;
+    let reply = h.upload(&kept, "a.bin", Body::from_stream(abandoned_body(None))).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text());
+    assert!(!h.dir.path().join(format!("drops/{kept}/files")).exists());
+    assert!(h.state.storage.load(&kept).await.unwrap().is_some());
+
+    // Deleted while the body still streams, then the client goes away.
+    let id = h.create(json!({})).await;
+    let (gone, went) = tokio::sync::oneshot::channel();
+    let upload = {
+        let app = h.app.clone();
+        let request = Request::put(format!("/api/drops/{id}/files/b.bin"))
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .extension(axum::extract::ConnectInfo("127.0.0.1:12345".parse::<std::net::SocketAddr>().unwrap()))
+            .body(Body::from_stream(abandoned_body(Some(went))))
+            .unwrap();
+        tokio::spawn(async move { app.oneshot(request).await.unwrap().status() })
+    };
+    let files = h.dir.path().join(format!("drops/{id}/files"));
+    while !std::fs::read_dir(&files).is_ok_and(|mut d| d.next().is_some()) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let deleted = h.api(Method::DELETE, &format!("/api/drops/{id}"), Body::empty()).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    gone.send(()).unwrap();
+    assert_eq!(upload.await.unwrap(), StatusCode::BAD_REQUEST);
+    assert!(!h.dir.path().join(format!("drops/{id}")).exists(), "the drop's folders are gone");
+}
+
+/// Folders left by aborted uploads before pruning existed go at the next sweep.
+#[tokio::test]
+async fn sweep_clears_empty_drop_folders() {
+    let h = harness(&[]);
+    let live = h.create(json!({})).await;
+    std::fs::create_dir_all(h.dir.path().join("drops/Orphan01/files")).unwrap();
+    h.state.storage.sweep(Utc::now()).await.unwrap();
+    assert!(!h.dir.path().join("drops/Orphan01").exists());
+    assert!(h.state.storage.load(&live).await.unwrap().is_some());
+}
+
+/// More than one upload part, so it reaches the disk, then the client goes
+/// away (once `went` fires, when given).
+fn abandoned_body(
+    went: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    use futures_util::StreamExt;
+    let part = Bytes::from(vec![1u8; 9 * 1024 * 1024]);
+    futures_util::stream::once(async move { Ok(part) }).chain(futures_util::stream::once(async move {
+        if let Some(went) = went {
+            let _ = went.await;
+        }
+        Err(std::io::Error::other("client went away"))
+    }))
+}
+
 #[tokio::test]
 async fn expired_drops_are_dead_immediately() {
     let h = harness(&[]);
