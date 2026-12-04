@@ -157,9 +157,10 @@ enum DropCrypto {
 
     /// Encrypts a file to `destination`, holding about two segments in memory
     /// whatever its size. Returns the number of plaintext bytes encrypted.
+    /// `progress` hears the bytes done after each segment; throwing from it stops.
     @discardableResult
     static func encryptFile(_ source: URL, to destination: URL, key: Key, dropID: String, objectID: String,
-                            salt: Data? = nil) throws -> UInt64 {
+                            salt: Data? = nil, progress: ((UInt64) throws -> Void)? = nil) throws -> UInt64 {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
@@ -178,6 +179,7 @@ enum DropCrypto {
             let last = next.isEmpty
             try autoreleasepool { try output.write(contentsOf: sealer.seal(current, last: last)) }
             total += UInt64(current.count)
+            try progress?(total)
             if last { break }
             current = next
         }

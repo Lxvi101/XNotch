@@ -32,16 +32,47 @@ struct DropUploader: Sendable {
         encrypt ? DropCrypto.ciphertextSize(plaintextSize: plaintextSize) : plaintextSize
     }
 
-    /// `progress` gets the fraction of all bytes sent.
-    func upload(_ urls: [URL], title: String, expiresIn: TimeInterval, password: String?,
-                progress: @escaping @Sendable (Double) -> Void) async throws -> Result {
-        let sizes = urls.map(Self.size(of:))
-        try preflight(sizes: zip(urls, sizes).map { ($0.lastPathComponent, UInt64($1)) }, password: password)
-        let protect = password.map { !$0.isEmpty } ?? false
-        let total = max(1, sizes.reduce(0, +))
+    /// What the upload is doing, for the notch.
+    struct Status: Equatable, Sendable {
+        enum Stage: Sendable {
+            /// A folder becoming a zip; its size is only known after.
+            case zipping
+            case encrypting
+            case uploading
+        }
 
-        let drop = try await client.createDrop(expiresIn: expiresIn, title: title, password: password, encrypted: encrypt)
+        var stage: Stage
+        /// Of all the work, 0…1.
+        var fraction: Double
+    }
+
+    /// Encrypting runs far faster than any upload: it gets this share of a file's work.
+    static let encryptingShare = 0.1
+
+    /// `progress` hears what is happening and how much of the whole is done.
+    /// Cancelling the task stops the upload where it is, and the drop made
+    /// for it is deleted: a cancelled upload leaves no link behind.
+    func upload(_ urls: [URL], title: String, expiresIn: TimeInterval, password: String?,
+                progress: @escaping @Sendable (Status) -> Void) async throws -> Result {
+        // A file moved or deleted since it was picked fails before anything is sent.
+        if let gone = urls.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) {
+            throw FileGone(name: gone.lastPathComponent)
+        }
+        let sizes = urls.map(Self.size(of:))
+        // A folder's limit is checked once it's zipped, since it shrinks.
+        try preflight(sizes: zip(urls, sizes).map { ($0.lastPathComponent, Self.isDirectory($0) ? 0 : UInt64($1)) },
+                      password: password)
+        let protect = password.map { !$0.isEmpty } ?? false
+        let share = encrypt ? Self.encryptingShare : 0
+        let total = Double(max(1, sizes.reduce(0, +))) * (1 + share)
+
+        // Not cancelled midway, so a drop the server made is always known and can be deleted.
+        let client = client
+        let drop = try await Task {
+            try await client.createDrop(expiresIn: expiresIn, title: title, password: password, encrypted: encrypt)
+        }.value
         do {
+            try Task.checkCancellation()
             // Never hand out an open link that was meant to be locked, or a
             // server-readable one that was meant to be encrypted.
             if protect, drop.protected != true { throw PasswordsUnsupported() }
@@ -53,29 +84,77 @@ struct DropUploader: Sendable {
             let link = encrypt ? Self.link(drop.url, key: key) : drop.url
             if encrypt, link.fragment != key.fragment { throw CloudClient.Failure.unreadable }
             var entries: [DropCrypto.Manifest.File] = []
-            var done: Int64 = 0
+            var done: Double = 0
             for (url, size) in zip(urls, sizes) {
-                let prepared = try await PreparedFile.make(for: url)
+                let work = Double(size) * (1 + share)
+                // A file's work: encrypting it (when on), then sending it.
+                let report: @Sendable (Status.Stage, Double) -> Void = { [done] stage, fraction in
+                    let finished = switch stage {
+                    case .zipping: 0.0
+                    case .encrypting: Double(size) * share * fraction
+                    case .uploading: Double(size) * (share + fraction)
+                    }
+                    progress(Status(stage: stage, fraction: min(1, (done + finished) / total)))
+                }
+                if Self.isDirectory(url) { report(.zipping, 0) }
+                let prepared = try await Self.gone(url) { try await PreparedFile.make(for: url) }
                 defer { prepared.cleanUp() }
-                let report: @Sendable (Double) -> Void = { [done] fraction in
-                    progress(Double(done + Int64(Double(size) * fraction)) / Double(total))
-                }
+                try Task.checkCancellation()
                 if encrypt {
-                    entries.append(try await uploadEncrypted(prepared, key: key, drop: drop.id, progress: report))
+                    report(.encrypting, 0)
+                    entries.append(try await Self.gone(url) {
+                        try await uploadEncrypted(prepared, key: key, drop: drop.id,
+                                                  encrypting: { report(.encrypting, $0) },
+                                                  progress: { report(.uploading, $0) })
+                    })
                 } else {
-                    try await uploadPlain(prepared, drop: drop.id, progress: report)
+                    report(.uploading, 0)
+                    try await Self.gone(url) {
+                        try await uploadPlain(prepared, drop: drop.id, progress: { report(.uploading, $0) })
+                    }
                 }
-                done += size
+                // Small files finish before URLSession reports any bytes sent.
+                report(.uploading, 1)
+                done += work
             }
+            try Task.checkCancellation()
             guard encrypt else { return Result(drop: drop, link: link) }
             let manifest = DropCrypto.Manifest(title: title, files: entries)
             try await client.uploadManifest(try DropCrypto.sealManifest(manifest, key: key, dropID: drop.id), to: drop.id)
             return Result(drop: drop, link: link)
         } catch {
             // Don't leave a half-filled link behind that nobody can see or revoke.
-            try? await client.delete(drop: drop.id)
-            throw error
+            await discard(drop.id)
+            throw Self.isCancellation(error) ? CancellationError() : error
         }
+    }
+
+    /// Deletes a drop even when the upload was cancelled: a cancelled task's
+    /// requests fail at once, so this one runs outside it.
+    func discard(_ drop: String) async {
+        let client = client
+        await Task { try? await client.delete(drop: drop) }.value
+    }
+
+    /// Whether `error` is the upload being cancelled, however it surfaced.
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let error = error as? URLError, error.code == .cancelled { return true }
+        return (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+    }
+
+    /// Says which file went missing when one is moved or deleted mid-upload.
+    private static func gone<T>(_ url: URL, _ work: () async throws -> T) async throws -> T {
+        do {
+            return try await work()
+        } catch {
+            guard !isCancellation(error), !FileManager.default.fileExists(atPath: url.path) else { throw error }
+            throw FileGone(name: url.lastPathComponent)
+        }
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
     static func link(_ url: URL, key: DropCrypto.Key) -> URL {
@@ -92,8 +171,10 @@ struct DropUploader: Sendable {
     }
 
     /// Encrypts to a temporary file (ciphertext only), uploads it under a random
-    /// object name and returns its manifest entry.
+    /// object name and returns its manifest entry. `encrypting` hears how much
+    /// is encrypted, `progress` how much is sent.
     private func uploadEncrypted(_ prepared: PreparedFile, key: DropCrypto.Key, drop: String,
+                                 encrypting: @escaping @Sendable (Double) -> Void,
                                  progress: @escaping @Sendable (Double) -> Void) async throws -> DropCrypto.Manifest.File {
         let objectID = DropCrypto.objectID()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("XNotchCloud-\(UUID().uuidString)")
@@ -101,22 +182,43 @@ struct DropUploader: Sendable {
         defer { try? FileManager.default.removeItem(at: directory) }
         let sealed = directory.appendingPathComponent(objectID)
         let source = prepared.url
-        let size = try await Task.detached(priority: .userInitiated) {
-            try DropCrypto.encryptFile(source, to: sealed, key: key, dropID: drop, objectID: objectID)
-        }.value
+        let plaintext = Double(max(1, Self.fileSize(source)))
+        // Detached so gigabytes don't hold up other work; cancelling it stops at the next segment.
+        let work = Task.detached(priority: .userInitiated) {
+            try DropCrypto.encryptFile(source, to: sealed, key: key, dropID: drop, objectID: objectID) { done in
+                try Task.checkCancellation()
+                encrypting(min(1, Double(done) / plaintext))
+            }
+        }
+        let size = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
         if uploadSize(size) > info.maxFileSize { throw TooLarge(name: prepared.name, limit: info.maxFileSize) }
+        progress(0)
         try await client.upload(sealed, name: objectID, to: drop, progress: progress)
         return DropCrypto.Manifest.File(id: objectID, name: prepared.name.precomposedStringWithCanonicalMapping, size: size)
     }
 
+    /// A folder counts as the files in it, to weigh progress before it's zipped.
     static func size(of url: URL) -> Int64 {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
-        if values?.isDirectory == true { return 1 }
-        return Int64(values?.fileSize ?? 1)
+        guard values?.isDirectory == true else { return Int64(values?.fileSize ?? 1) }
+        let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])
+        var total: Int64 = 0
+        while let file = files?.nextObject() as? URL {
+            total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return max(1, total)
     }
 
     private static func fileSize(_ url: URL) -> UInt64 {
         (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(UInt64.init) ?? 0
+    }
+}
+
+struct FileGone: LocalizedError {
+    let name: String
+
+    var errorDescription: String? {
+        "“\(name)” was moved or deleted before it finished uploading."
     }
 }
 

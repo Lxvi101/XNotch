@@ -37,6 +37,9 @@ final class NotchViewModel: ObservableObject {
     @Published private(set) var alertReveal: CGFloat = 0
     /// The extension alert in the wings, or the one waiting for the notch to close.
     @Published private(set) var alert: ExtensionAlert?
+    @Published private(set) var activityReveal: CGFloat = 0
+    /// The extension activity in the wings; kept a moment after it ends, while they fold away.
+    @Published private(set) var shownActivity: ExtensionAlert?
     @Published private(set) var mediaWingsReveal: CGFloat = 0
     /// 0 = shared media elements sit in the wings, 1 = in the open layout.
     @Published private(set) var mediaPlacement: CGFloat = 0
@@ -79,6 +82,8 @@ final class NotchViewModel: ObservableObject {
     private var showsTrayWings = false
     private var showsHeadphones = false
     private var showsAlert = false
+    /// Extensions' work under way, oldest first; the newest shows.
+    private var activities: [ExtensionAlert] = []
     /// Who wants the eyes up: the onboarding, a permission guide, an extension.
     private var eyesReasons: Set<EyesReason> = []
     /// Extensions' eyes on their way out, after a farewell.
@@ -184,6 +189,7 @@ final class NotchViewModel: ObservableObject {
             return NotchMetrics.alertWings(notchSize)
         }
         if showsTrayWings { return NotchMetrics.wings(notchSize) }
+        if !activities.isEmpty { return NotchMetrics.alertWings(notchSize) }
         if showsMediaActivity { return NotchMetrics.mediaWings(notchSize) }
         return NotchMetrics.closed(notchSize)
     }
@@ -203,7 +209,13 @@ final class NotchViewModel: ObservableObject {
 
     /// Whether a click lands on the closed media wings' play/pause glyph.
     var showsMediaWings: Bool {
-        surface == .closed && !showsEyes && !showsHeadphones && !showsAlert && !showsTrayWings && showsMediaActivity
+        surface == .closed && !showsEyes && !showsHeadphones && !showsAlert && !showsTrayWings && activities.isEmpty
+            && showsMediaActivity
+    }
+
+    /// Whether the closed wings show an extension's activity.
+    private var showsActivityWings: Bool {
+        surface == .closed && !showsEyes && !showsHeadphones && !showsAlert && !showsTrayWings && !activities.isEmpty
     }
 
     /// Re-read when an extension reports its pages changed, not per render.
@@ -240,6 +252,7 @@ final class NotchViewModel: ObservableObject {
     /// What a click on the notch body opens: the showing alert's page, or the default.
     var bodyDestination: OpenPage {
         if showsAlert, let page = alert?.page, destinations.contains(page) { return page }
+        if showsActivityWings, let page = activities.last?.page, destinations.contains(page) { return page }
         return defaultDestination
     }
     /// The pills (or their pending appearance) extend the hover region.
@@ -274,6 +287,7 @@ final class NotchViewModel: ObservableObject {
             headphonesReveal = surface == .closed && showsHeadphones && !showsEyes ? 1 : 0
             alertReveal = surface == .closed && showsAlert && !showsHeadphones && !showsEyes ? 1 : 0
             trayWingsReveal = surface == .closed && showsTrayWings && !showsAlert && !showsHeadphones && !showsEyes ? 1 : 0
+            activityReveal = showsActivityWings ? 1 : 0
             eyesReveal = surface == .closed && showsEyes ? 1 : 0
             mediaWingsReveal = showsMediaWings ? 1 : 0
             // Elements on their way out fade where they are.
@@ -422,6 +436,9 @@ final class NotchViewModel: ObservableObject {
             // Before opening, which clears the alert, so the page opens
             // already showing what the alert was about.
             if showsAlert, let alert, alert.page == target { extensions.alertOpened(alert) }
+            else if showsActivityWings, let activity = activities.last, activity.page == target {
+                extensions.alertOpened(activity)
+            }
             open(page: target)
         } else {
             withAnimation(Motion.press) { deformation.impact = .zero }
@@ -959,6 +976,44 @@ extension NotchViewModel {
         let reshapes = self.alert?.message != nil
         self.alert = ExtensionAlert(alert: alert, extensionID: id, eyes: eyes)
         presentAlert(reshapes: reshapes)
+    }
+
+    /// Stays in the closed wings until ended; a newer call updates it in place.
+    func showActivity(_ activity: NotchAlert, from id: ExtensionID) {
+        guard servicesStarted else { return }
+        let entry = ExtensionAlert(alert: activity, extensionID: id)
+        let wasShowing = showsActivityWings
+        if let index = activities.firstIndex(where: { $0.extensionID == id }) {
+            activities[index] = entry
+        } else {
+            activities.append(entry)
+        }
+        if shownActivity != activities.last { shownActivity = activities.last }
+        if !wasShowing, showsActivityWings {
+            render(Motion.open)
+            onPointerSyncNeeded?()
+        }
+    }
+
+    func endActivity(from id: ExtensionID) {
+        guard let index = activities.firstIndex(where: { $0.extensionID == id }) else { return }
+        let wasShowing = showsActivityWings
+        activities.remove(at: index)
+        if let newest = activities.last {
+            shownActivity = newest
+            return
+        }
+        guard wasShowing else {
+            shownActivity = nil
+            return
+        }
+        render(Motion.close)
+        onPointerSyncNeeded?()
+        // Keep it on screen while the wings fold away.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, activities.isEmpty else { return }
+            shownActivity = nil
+        }
     }
 
     func showMessage(_ message: NotchMessage, from id: ExtensionID) {

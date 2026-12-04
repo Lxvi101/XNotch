@@ -179,6 +179,21 @@ public protocol NotchHolding: AnyObject {
     func holdOpen(_ held: Bool)
 }
 
+/// Shows work the user started, such as an upload, in the closed notch's
+/// wings for as long as it lasts (API 1.13.0). XNotch's `NotchControl` adopts
+/// it: `host.notch as? NotchActivityShowing`. It looks like a `NotchAlert`,
+/// but stays until ended. Call `showActivity(_:)` again as the work moves on;
+/// the wings update in place, so call it when something visible changes (a
+/// whole percent), not for every byte. It steps aside while the notch is
+/// open or an alert shows, and comes back after. A click on it reaches
+/// `NotchAlertResponding.didOpen(_:)` like an alert's.
+@MainActor
+public protocol NotchActivityShowing: AnyObject {
+    func showActivity(_ activity: NotchAlert)
+    /// Folds the wings away. Switching the extension off ends it too.
+    func endActivity()
+}
+
 /// The shelf, for extensions that bring files to it.
 @MainActor
 public protocol ShelfAccess: AnyObject {

@@ -17,6 +17,8 @@ protocol ExtensionNotchDriver: AnyObject {
     func watch(_ point: CGPoint?, mood: NotchEyesMood, from id: ExtensionID)
     func stopWatching(farewell: NotchEyesMood?, from id: ExtensionID)
     func holdOpen(_ held: Bool, from id: ExtensionID)
+    func showActivity(_ activity: NotchAlert, from id: ExtensionID)
+    func endActivity(from id: ExtensionID)
 }
 
 /// Discovers `.xnext` bundles (built into the app, and in
@@ -263,6 +265,7 @@ final class ExtensionManager: ObservableObject {
         entries[index].isActive = false
         driver?.stopWatching(farewell: nil, from: id)
         driver?.holdOpen(false, from: id)
+        driver?.endActivity(from: id)
         hosts[id] = nil
         pagesDidChange()
     }
@@ -290,7 +293,7 @@ final class ExtensionManager: ObservableObject {
 
 /// One extension's view of the host.
 @MainActor
-private final class HostBridge: ExtensionHost, NotchControl, NotchEyesAlerting, NotchEyesWatching, NotchHolding, PermissionGuiding,
+private final class HostBridge: ExtensionHost, NotchControl, NotchEyesAlerting, NotchEyesWatching, NotchHolding, NotchActivityShowing, PermissionGuiding,
     ShelfAccess, ShelfActionSharing, NotchMessageAlerting, FocusReading {
     let extensionID: ExtensionID
     let storage: ExtensionStorage
@@ -361,6 +364,15 @@ private final class HostBridge: ExtensionHost, NotchControl, NotchEyesAlerting, 
     func holdOpen(_ held: Bool) {
         guard !held || manager?.isActive(extensionID) == true else { return }
         manager?.driver?.holdOpen(held, from: extensionID)
+    }
+
+    func showActivity(_ activity: NotchAlert) {
+        guard manager?.isActive(extensionID) == true else { return }
+        manager?.driver?.showActivity(activity, from: extensionID)
+    }
+
+    func endActivity() {
+        manager?.driver?.endActivity(from: extensionID)
     }
 
     func guide(_ permission: GuidedPermission, for app: URL,

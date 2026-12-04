@@ -66,6 +66,8 @@ final class NotchDisplays {
     /// Moves between displays as they come and go, but is never replaced.
     let main: NotchWindowController
     private var others: [String: NotchWindowController] = [:]
+    /// Extensions' activities under way, oldest first, for notches on displays that join later.
+    private var activities: [(id: ExtensionID, activity: NotchAlert)] = []
     private let preferences = Preferences.shared
     private var cancellables: Set<AnyCancellable> = []
 
@@ -151,6 +153,7 @@ final class NotchDisplays {
             } else {
                 let controller = NotchWindowController(screen: screen, services: services)
                 controller.model.onOpenSettings = onOpenSettings
+                for entry in activities { controller.model.showActivity(entry.activity, from: entry.id) }
                 others[id] = controller
             }
         }
@@ -195,6 +198,21 @@ extension NotchDisplays: ExtensionNotchDriver {
 
     func holdOpen(_ held: Bool, from id: ExtensionID) {
         for model in models { model.setHold(held, from: id) }
+    }
+
+    /// On every display, as the music wings are: it lasts, and the user may be on either.
+    func showActivity(_ activity: NotchAlert, from id: ExtensionID) {
+        if let index = activities.firstIndex(where: { $0.id == id }) {
+            activities[index].activity = activity
+        } else {
+            activities.append((id, activity))
+        }
+        for model in models { model.showActivity(activity, from: id) }
+    }
+
+    func endActivity(from id: ExtensionID) {
+        activities.removeAll { $0.id == id }
+        for model in models { model.endActivity(from: id) }
     }
 }
 

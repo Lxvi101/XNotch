@@ -117,6 +117,35 @@ final class CloudServerTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "The server didn't accept the access token.")
         }
     }
+    /// Cancelled halfway through sending, the drop made for it is gone. With
+    /// CLOUD_TEST_DATA_DIR (the server's DATA_DIR) it also checks nothing is left on disk.
+    func testCancellingMidUploadLeavesNoDrop() async throws {
+        let info = try await client.info()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("cancel-\(UUID().uuidString).bin")
+        try Data(repeating: 42, count: 64 << 20).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let uploader = DropUploader(client: client, info: info, encrypt: info.supportsEncryption)
+        let cancelled = NSLock()
+        nonisolated(unsafe) var task: Task<DropUploader.Result, Error>?
+        nonisolated(unsafe) var sawUpload = false
+        task = Task {
+            try await uploader.upload([file], title: "Cancel me", expiresIn: 3600, password: nil) { status in
+                guard status.stage == .uploading, status.fraction > 0.2 else { return }
+                cancelled.withLock {
+                    sawUpload = true
+                    task?.cancel()
+                }
+            }
+        }
+        await XCTAssertThrowsAsync(try await task!.value) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertTrue(cancelled.withLock { sawUpload }, "cancelled while bytes were going out")
+        if let data = ProcessInfo.processInfo.environment["CLOUD_TEST_DATA_DIR"] {
+            let drops = URL(fileURLWithPath: data).appendingPathComponent("drops")
+            let left = (try? FileManager.default.contentsOfDirectory(atPath: drops.path)) ?? []
+            XCTAssertEqual(left, [], "nothing of the drop is left on the server, not even an empty folder")
+        }
+    }
+
 }
 
 private final class Fractions: @unchecked Sendable {

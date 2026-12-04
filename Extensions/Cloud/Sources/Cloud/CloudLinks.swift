@@ -23,7 +23,7 @@ final class CloudLinks: ObservableObject {
 
     enum Transfer: Equatable {
         case idle
-        case uploading(Double)
+        case uploading(DropUploader.Status)
         case copied
         case failed(String)
     }
@@ -68,10 +68,14 @@ final class CloudLinks: ObservableObject {
     private var tokenSave: DispatchWorkItem?
 
     var onCopied: (() -> Void)?
+    /// Hears every change to `transfer`, to show it in the notch.
+    var onTransferChange: ((Transfer) -> Void)?
 
     private let defaults: UserDefaults
     private let log: Logger
     private var transferReset: DispatchWorkItem?
+    private var upload: Task<Void, Never>?
+    /// Bumped by each upload and each cancel, so a stale upload's updates are dropped.
     private var generation = 0
 
     private enum Keys {
@@ -112,20 +116,28 @@ final class CloudLinks: ObservableObject {
         guard let client else { return setTransfer(.failed(CloudClient.Failure.notConfigured.localizedDescription)) }
         generation += 1
         let current = generation
-        setTransfer(.uploading(0))
+        setTransfer(.uploading(DropUploader.Status(stage: .uploading, fraction: 0)))
         let encrypt = encryptLinks
-        Task {
+        let throttle = StatusThrottle()
+        upload = Task {
+            defer { if generation == current { upload = nil } }
             do {
                 let title = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files"
                 // Known limits first: a file the server would refuse fails here, clearly.
                 let info = try await client.info()
                 self.info = info
                 let uploader = DropUploader(client: client, info: info, encrypt: encrypt)
-                let result = try await uploader.upload(urls, title: title, expiresIn: expiresIn, password: password) { fraction in
+                let result = try await uploader.upload(urls, title: title, expiresIn: expiresIn, password: password) { status in
+                    guard throttle.admits(status) else { return }
                     Task { @MainActor in
                         guard self.generation == current, self.isUploading else { return }
-                        self.transfer = .uploading(fraction)
+                        self.setTransfer(.uploading(status))
                     }
+                }
+                // Cancelled just as it finished: nobody wants this link, so it mustn't keep working.
+                guard !Task.isCancelled, generation == current else {
+                    await uploader.discard(result.drop.id)
+                    return
                 }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(result.link.absoluteString, forType: .string)
@@ -135,10 +147,22 @@ final class CloudLinks: ObservableObject {
                 setTransfer(.copied)
                 onCopied?()
             } catch {
+                // Cancelled: `cancelUpload()` already put things back.
+                guard generation == current, !DropUploader.isCancellation(error) else { return }
                 log.error("Upload failed: \(error.localizedDescription, privacy: .public)")
                 setTransfer(.failed(error.localizedDescription))
             }
         }
+    }
+
+    /// Stops the upload under way. Nothing is copied, and the drop made for
+    /// it is deleted from the server, so no half-made link is left behind.
+    func cancelUpload() {
+        guard isUploading else { return }
+        generation += 1
+        upload?.cancel()
+        upload = nil
+        setTransfer(.idle)
     }
 
     /// Asks for a password and lifetime first.
@@ -210,10 +234,13 @@ final class CloudLinks: ObservableObject {
     }
 
     private func setTransfer(_ value: Transfer) {
+        guard value != transfer else { return }
         transferReset?.cancel()
         transfer = value
+        onTransferChange?(value)
         if case .uploading = value { return }
-        let work = DispatchWorkItem { [weak self] in self?.transfer = .idle }
+        guard value != .idle else { return }
+        let work = DispatchWorkItem { [weak self] in self?.setTransfer(.idle) }
         transferReset = work
         DispatchQueue.main.asyncAfter(deadline: .now() + (value == .copied ? 2.5 : 4), execute: work)
     }
@@ -243,6 +270,23 @@ private enum Keychain {
         item[kSecValueData as String] = Data(token.utf8)
         item[kSecAttrLabel as String] = "XNotch Cloud Links token"
         SecItemAdd(item as CFDictionary, nil)
+    }
+}
+
+/// Lets a status through when its step changes or it has moved on by a
+/// noticeable amount: uploads report every few kilobytes.
+private final class StatusThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: DropUploader.Status?
+
+    func admits(_ status: DropUploader.Status) -> Bool {
+        lock.withLock {
+            if let last, last.stage == status.stage, status.fraction < 1, abs(status.fraction - last.fraction) < 0.002 {
+                return false
+            }
+            last = status
+            return true
+        }
     }
 }
 

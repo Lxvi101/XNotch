@@ -62,6 +62,13 @@ struct NotchShellView: View {
                         .allowsHitTesting(false)
                 }
             }
+            if let activity = model.shownActivity {
+                // One view per extension, so progress updates move the ring instead of remounting.
+                ExtensionAlertWingsView(alert: activity.alert, notchSize: model.notchSize)
+                    .id(activity.extensionID)
+                    .reveal(model.activityReveal, hiddenScale: 0.9, maxBlur: 6, travel: 0, unmountsWhenHidden: true)
+                    .allowsHitTesting(false)
+            }
             NotchEyesView(eyes: model.eyes, unit: NotchMetrics.eyesUnit)
                 .frame(width: model.notchSize.width, height: NotchMetrics.eyesStrip)
                 .padding(.top, model.notchSize.height - 4)

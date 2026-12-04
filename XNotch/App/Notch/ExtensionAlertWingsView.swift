@@ -18,9 +18,11 @@ struct ExtensionAlertWingsView: View {
                 Image(systemName: eyes == nil ? alert.symbol : "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(eyes == nil ? tint : .yellow)
-                    .symbolEffect(.bounce, options: .nonRepeating, value: alert)
+                    // An activity's wings stay mounted as its value ticks; they bounce when it moves on to a new step.
+                    .symbolEffect(.bounce, options: .nonRepeating, value: alert.symbol + alert.title)
                 Text(alert.title)
                     .font(.system(size: 12, weight: .semibold))
+                    .contentTransition(.interpolate)
                     .foregroundStyle(.white.opacity(0.95))
             }
             .frame(width: NotchMetrics.alertWingWidth - 14, alignment: .leading)
@@ -33,6 +35,7 @@ struct ExtensionAlertWingsView: View {
                     Text(alert.value)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                         .foregroundStyle(.white.opacity(0.95))
                     if let progress = alert.progress {
                         AlertRing(progress: progress, tint: tint)
@@ -49,6 +52,7 @@ struct ExtensionAlertWingsView: View {
         .frame(width: NotchMetrics.alertWings(notchSize).outerWidth, height: notchSize.height)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(alert.title), \(alert.value)")
+        .animation(Motion.reduceMotion ? nil : .smooth(duration: 0.25), value: alert)
     }
 }
 
@@ -81,7 +85,8 @@ private struct AlertEyes: View {
     }
 }
 
-/// The headphones' battery ring: sweeps up to its value once shown.
+/// The headphones' battery ring: sweeps up to its value once shown, and
+/// follows it as an activity's progress moves.
 private struct AlertRing: View {
     let progress: Double
     let tint: Color
@@ -99,6 +104,11 @@ private struct AlertRing: View {
         .frame(width: 15, height: 15)
         .onAppear {
             withAnimation(Motion.reduceMotion ? nil : .spring(response: 0.7, dampingFraction: 0.9).delay(0.1)) {
+                fill = CGFloat(min(1, max(0, progress)))
+            }
+        }
+        .onChange(of: progress) { _, progress in
+            withAnimation(Motion.reduceMotion ? nil : .linear(duration: 0.3)) {
                 fill = CGFloat(min(1, max(0, progress)))
             }
         }

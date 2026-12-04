@@ -171,12 +171,90 @@ final class DropUploaderTests: XCTestCase {
         XCTAssertEqual(FakeServer.bodies[FakeServer.requests[1]], Data("attack at dawn".utf8))
     }
 
+    // MARK: Cancelling and missing files
+
+    private let encryptedDrop = #"{"id":"a1B2c3D4","url":"https://drop.example.com/a1B2c3D4","expires_at":"2026-10-14T18:00:00Z","protected":false,"e2ee":1}"#
+
+    func testCancellingMidUploadDeletesTheDropAndSendsNoMore() async throws {
+        FakeServer.createResponse = encryptedDrop
+        // Three segments, so encrypting reports more than once.
+        try Data(repeating: 7, count: 3 * DropCrypto.segmentSize).write(to: file)
+        let uploader = try uploader(info: newInfo.replacingOccurrences(of: "1000000", with: "100000000"))
+        let holder = TaskHolder()
+        let task = Task {
+            try await uploader.upload([file], title: "t", expiresIn: 3600, password: nil) { status in
+                if status.stage == .encrypting, status.fraction > 0 { holder.cancel() }
+            }
+        }
+        holder.set(task)
+        await XCTAssertThrowsAsync(try await task.value) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertEqual(FakeServer.requests, ["POST /api/drops", "DELETE /api/drops/a1B2c3D4"], "no file or manifest is sent")
+    }
+
+    func testADropMadeAsTheUploadIsCancelledIsStillDeleted() async throws {
+        FakeServer.createResponse = encryptedDrop
+        let uploader = try uploader(info: newInfo)
+        let task = Task { try await uploader.upload([file], title: "t", expiresIn: 3600, password: nil) { _ in } }
+        task.cancel()
+        await XCTAssertThrowsAsync(try await task.value) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertEqual(FakeServer.requests, ["POST /api/drops", "DELETE /api/drops/a1B2c3D4"])
+    }
+
+    func testAFileGoneBeforeTheUploadFailsClearlyAndSendsNothing() async throws {
+        try FileManager.default.removeItem(at: file)
+        let uploader = try uploader(info: newInfo)
+        await XCTAssertThrowsAsync(try await uploader.upload([file], title: "t", expiresIn: 3600, password: nil) { _ in }) {
+            XCTAssertTrue($0 is FileGone, "\($0)")
+            XCTAssertTrue($0.localizedDescription.contains(self.file.lastPathComponent))
+        }
+        XCTAssertEqual(FakeServer.requests, [])
+    }
+
+    func testProgressEncryptsThenUploadsAndEndsAtOne() async throws {
+        FakeServer.createResponse = encryptedDrop
+        let statuses = StatusLog()
+        _ = try await uploader(info: newInfo).upload([file], title: "t", expiresIn: 3600, password: nil) { statuses.append($0) }
+        let seen = statuses.all
+        XCTAssertEqual(seen.first?.stage, .encrypting)
+        XCTAssertEqual(seen.last?.stage, .uploading)
+        XCTAssertEqual(try XCTUnwrap(seen.last?.fraction), 1, accuracy: 0.0001)
+        XCTAssertEqual(seen.map(\.fraction), seen.map(\.fraction).sorted(), "never goes backwards")
+    }
+
     func testSizeLimitAppliesToTheCiphertext() throws {
         let info = newInfo.replacingOccurrences(of: "1000000", with: "100")
         let uploader = try uploader(info: info)
         XCTAssertNoThrow(try uploader.preflight(sizes: [("a", UInt64(100 - 38 - 16))], password: nil))
         XCTAssertThrowsError(try uploader.preflight(sizes: [("a", UInt64(100 - 38 - 15))], password: nil)) { XCTAssertTrue($0 is TooLarge) }
     }
+}
+
+private final class TaskHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<DropUploader.Result, Error>?
+    private var cancelled = false
+
+    func set(_ task: Task<DropUploader.Result, Error>) {
+        lock.withLock {
+            self.task = task
+            if cancelled { task.cancel() }
+        }
+    }
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            task?.cancel()
+        }
+    }
+}
+
+private final class StatusLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var statuses: [DropUploader.Status] = []
+
+    var all: [DropUploader.Status] { lock.withLock { statuses } }
+    func append(_ status: DropUploader.Status) { lock.withLock { statuses.append(status) } }
 }
 
 /// Answers like a Cloud server and records what it was sent.
