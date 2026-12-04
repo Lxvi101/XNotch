@@ -3,6 +3,7 @@
 import json
 import pathlib
 import plistlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,8 @@ with tempfile.TemporaryDirectory(prefix="xnotch-dmg-check-") as mount:
     finally:
         subprocess.run(["hdiutil", "detach", mount], check=True, stdout=subprocess.DEVNULL)
 tools = root / ".build/artifacts/sparkle/Sparkle/bin"
-subprocess.run([str(tools / "sign_update"), "--account", config["sparkleKeyAccount"], "--verify", str(archive), enclosure.attrib[f"{{{ns['sparkle']}}}edSignature"]], check=True)
-subprocess.run([str(tools / "sign_update"), "--account", config["sparkleKeyAccount"], "--verify", str(directory / "appcast.xml")], check=True)
+# release.sh hands over the key file it signed with, so no Keychain prompt can hang an unattended Mac.
+key = ["--ed-key-file", os.environ["SPARKLE_KEY_FILE"]] if os.environ.get("SPARKLE_KEY_FILE") else ["--account", config["sparkleKeyAccount"]]
+subprocess.run([str(tools / "sign_update"), *key, "--verify", str(archive), enclosure.attrib[f"{{{ns['sparkle']}}}edSignature"]], check=True)
+subprocess.run([str(tools / "sign_update"), *key, "--verify", str(directory / "appcast.xml")], check=True)
 print("Verified universal app, icon, DMG, nested code signatures, feed, update signature and licenses.")

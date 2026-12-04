@@ -49,12 +49,19 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     spctl --assess --type execute --verbose "$ROOT/build/XNotch.app"
     spctl --assess --type open --context context:primary-signature --verbose "$DMG"
 fi
-SIGNATURE=$("$TOOLS/sign_update" --account "$ACCOUNT" -p "$ARCHIVE")
+# sign_update signs from a private copy of the key that generate_keys exports:
+# generate_keys made the Keychain item and reads it without asking, while
+# sign_update reading it can raise a Keychain prompt that hangs an unattended Mac.
+KEY_DIR=$(mktemp -d)
+trap 'rm -P -f "$KEY_DIR/key" 2>/dev/null; rm -rf "$KEY_DIR"' EXIT
+"$TOOLS/generate_keys" --account "$ACCOUNT" -x "$KEY_DIR/key" >/dev/null
+SIGNATURE=$("$TOOLS/sign_update" --ed-key-file "$KEY_DIR/key" -p "$ARCHIVE")
 python3 scripts/make_appcast.py "$ARCHIVE" "$SIGNATURE" "$OUT/appcast.xml"
 # GitHub shows the notes with their pictures from the release's tag.
 python3 scripts/release_notes.py github "$VERSION" > "$OUT/notes.md"
-"$TOOLS/sign_update" --account "$ACCOUNT" "$OUT/appcast.xml"
-python3 scripts/verify_release.py "$OUT"
+"$TOOLS/sign_update" --ed-key-file "$KEY_DIR/key" "$OUT/appcast.xml"
+SPARKLE_KEY_FILE="$KEY_DIR/key" python3 scripts/verify_release.py "$OUT"
+rm -P -f "$KEY_DIR/key"
 (cd "$OUT" && shasum -a 256 "XNotch-$VERSION.dmg" "XNotch-$VERSION.zip" appcast.xml > SHA256SUMS)
 echo "Prepared $OUT"
 if [[ "${1:-}" == --publish ]]; then
