@@ -2,183 +2,128 @@ import AppKit
 import XNotchKit
 import SwiftUI
 
-/// Settings → Extension Store: every extension XNotch can run, laid out like
-/// the App Store. Adding one puts it in the sidebar; removing it takes it out.
-struct ExtensionStorePane: View {
+/// Settings → Extensions: every extension XNotch can run, in one list. The
+/// switch turns one on or off; clicking it opens its settings, or, while it's
+/// off, its store page.
+struct ExtensionsPane: View {
     @ObservedObject var extensions: ExtensionManager
+    /// Turning one on or off changes Preferences, which the list reads.
+    @ObservedObject var preferences: Preferences
     @ObservedObject var navigation: SettingsNavigation
-    @State private var path: [ExtensionID] = []
 
     var body: some View {
-        NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    if extensions.entries.isEmpty {
-                        ContentUnavailableView("No Extensions", systemImage: "puzzlepiece.extension",
-                                               description: Text("Put a .xnext bundle in the extensions folder and restart XNotch."))
-                    }
-                    if let featured {
-                        FeaturedCard(entry: featured, extensions: extensions, navigation: navigation) {
-                            path.append(featured.id)
-                        }
-                    }
-                    shelf("Available", available)
-                    shelf("Installed", installed)
-                    developerFooter
-                }
-                .padding(24)
-                .frame(maxWidth: 860)
-                .frame(maxWidth: .infinity)
+        if let route = navigation.extensionRoute, let entry = extensions.entries.first(where: { $0.id == route.id }) {
+            DrillIn(back: "Extensions", title: entry.manifest.name, onBack: { navigation.extensionRoute = nil }) {
+                destination(route, entry)
             }
-            .navigationDestination(for: ExtensionID.self) { id in
-                if let entry = extensions.entries.first(where: { $0.id == id }) {
-                    ExtensionDetailView(entry: entry, extensions: extensions, navigation: navigation)
-                }
-            }
+            .id(route)
+        } else {
+            list
         }
-    }
-
-    private var installed: [ExtensionManager.Entry] { extensions.installed }
-    private var available: [ExtensionManager.Entry] { extensions.entries.filter { !extensions.isEnabled($0.id) } }
-    /// The first extension that isn't added yet, else the first one.
-    private var featured: ExtensionManager.Entry? {
-        available.first { $0.failure == nil } ?? extensions.entries.first
     }
 
     @ViewBuilder
-    private func shelf(_ title: String, _ entries: [ExtensionManager.Entry]) -> some View {
+    private func destination(_ route: ExtensionRoute, _ entry: ExtensionManager.Entry) -> some View {
+        // An extension without settings, or one that can't run, shows its store page.
+        if case .settings(let id) = route, let pane = extensions.settingsPane(for: id) {
+            pane
+        } else {
+            ExtensionDetailView(entry: entry, extensions: extensions, navigation: navigation)
+        }
+    }
+
+    private var on: [ExtensionManager.Entry] { extensions.entries.filter { extensions.isEnabled($0.id) } }
+    private var off: [ExtensionManager.Entry] { extensions.entries.filter { !extensions.isEnabled($0.id) } }
+
+    private var list: some View {
+        Form {
+            if extensions.entries.isEmpty {
+                ContentUnavailableView("No Extensions", systemImage: "puzzlepiece.extension",
+                                       description: Text("Put a .xnext bundle in the extensions folder and restart XNotch."))
+            }
+            section("On", on)
+            section("Off", off)
+            Section {
+                HStack {
+                    Text("Extensions are .xnext bundles built with XNotchKit. Put one in the extensions folder and restart XNotch.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button("Show in Finder") { NSWorkspace.shared.open(ExtensionManager.userDirectory) }
+                    Button("SDK Guide") {
+                        if let guide = Bundle.main.url(forResource: "XNotchKit", withExtension: "md") {
+                            NSWorkspace.shared.open(guide)
+                        }
+                    }
+                }
+                .controlSize(.small)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private func section(_ title: LocalizedStringKey, _ entries: [ExtensionManager.Entry]) -> some View {
         if !entries.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(title).font(.title3.weight(.semibold))
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 18, alignment: .top)], spacing: 22) {
-                    ForEach(entries) { entry in
-                        StoreCard(entry: entry, extensions: extensions, navigation: navigation) { path.append(entry.id) }
-                    }
+            Section(title) {
+                ForEach(entries) { entry in
+                    ExtensionRow(entry: entry, isOn: extensions.isEnabled(entry.id),
+                                 onToggle: { on in withAnimation(.snappy) { extensions.setEnabled(on, for: entry.id) } },
+                                 onOpen: {
+                                     navigation.extensionRoute = extensions.isEnabled(entry.id)
+                                         ? .settings(entry.id) : .details(entry.id)
+                                 })
                 }
             }
-        }
-    }
-
-    private var developerFooter: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            HStack {
-                Text("Extensions are .xnext bundles built with XNotchKit. Put one in the extensions folder and restart XNotch.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Show in Finder") { NSWorkspace.shared.open(ExtensionManager.userDirectory) }
-                Button("SDK Guide") {
-                    if let guide = Bundle.main.url(forResource: "XNotchKit", withExtension: "md") {
-                        NSWorkspace.shared.open(guide)
-                    }
-                }
-            }
-            .controlSize(.small)
         }
     }
 }
 
-// MARK: Cards
-
-private struct FeaturedCard: View {
+private struct ExtensionRow: View {
     let entry: ExtensionManager.Entry
-    @ObservedObject var extensions: ExtensionManager
-    @ObservedObject var navigation: SettingsNavigation
+    let isOn: Bool
+    let onToggle: (Bool) -> Void
     let onOpen: () -> Void
 
     var body: some View {
-        Button(action: onOpen) {
-            ZStack(alignment: .bottomLeading) {
-                ExtensionPreview(entry: entry, index: 0)
-                    .aspectRatio(16 / 7, contentMode: .fill)
-                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                HStack(alignment: .bottom, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(extensions.isEnabled(entry.id) ? "INSTALLED" : "FEATURED")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.75))
-                        Text(entry.manifest.name).font(.title.weight(.bold))
-                        Text(entry.manifest.summary)
-                            .font(.callout)
-                            .lineLimit(2)
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                    .foregroundStyle(.white)
-                    Spacer(minLength: 20)
-                    GetButton(entry: entry, extensions: extensions, navigation: navigation, prominent: true)
-                }
-                .padding(20)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct StoreCard: View {
-    let entry: ExtensionManager.Entry
-    @ObservedObject var extensions: ExtensionManager
-    @ObservedObject var navigation: SettingsNavigation
-    let onOpen: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 12) {
             Button(action: onOpen) {
-                ExtensionPreview(entry: entry, index: 0)
-                    .aspectRatio(16 / 10, contentMode: .fill)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.quaternary))
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                HStack(spacing: 12) {
+                    SettingsIcon(symbol: entry.manifest.symbol,
+                                 color: entry.manifest.tint.flatMap(Color.init(hex:)) ?? .blue, size: 28)
+                        .saturation(isOn ? 1 : 0)
+                        .opacity(isOn ? 1 : 0.55)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.manifest.name)
+                        Text(entry.failure ?? entry.manifest.summary)
+                            .font(.callout)
+                            .foregroundStyle(entry.failure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            HStack(alignment: .top, spacing: 10) {
-                ExtensionIcon(manifest: entry.manifest, size: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.manifest.name).fontWeight(.semibold).lineLimit(1)
-                    Text(entry.failure ?? entry.manifest.summary)
-                        .font(.caption)
-                        .foregroundStyle(entry.failure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 4)
-                GetButton(entry: entry, extensions: extensions, navigation: navigation)
+            Toggle("Turn on \(entry.manifest.name)", isOn: Binding(get: { isOn }, set: onToggle))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                // One that can't run can still be turned off, but not on.
+                .disabled(entry.failure != nil && !isOn)
+            Button(action: onOpen) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 12, height: 28)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isOn ? "\(entry.manifest.name) Settings" : "About \(entry.manifest.name)")
         }
-    }
-}
-
-/// The App Store's capsule: Get adds the extension, Open goes to it.
-private struct GetButton: View {
-    let entry: ExtensionManager.Entry
-    @ObservedObject var extensions: ExtensionManager
-    let navigation: SettingsNavigation
-    var prominent = false
-
-    var body: some View {
-        let installed = extensions.isEnabled(entry.id)
-        Button {
-            if !installed {
-                withAnimation(.snappy) { extensions.setEnabled(true, for: entry.id) }
-            } else {
-                navigation.selection = .extensionPane(entry.id)
-            }
-        } label: {
-            Text(entry.failure != nil ? "Unavailable" : installed ? "Open" : "Get")
-                .font(.system(size: 12, weight: .bold))
-                .frame(minWidth: 44)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .foregroundStyle(prominent ? Color.accentColor : installed ? Color.accentColor : .white)
-                .background(Capsule().fill(prominent ? AnyShapeStyle(.white)
-                                           : installed ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.accentColor)))
-        }
-        .buttonStyle(.plain)
-        .disabled(entry.failure != nil)
-        .opacity(entry.failure != nil ? 0.5 : 1)
+        .padding(.vertical, 2)
     }
 }
 
@@ -221,7 +166,6 @@ struct ExtensionDetailView: View {
             .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle(entry.manifest.name)
     }
 
     private var header: some View {
@@ -237,8 +181,8 @@ struct ExtensionDetailView: View {
                         Button("Remove", role: .destructive) {
                             withAnimation(.snappy) { extensions.setEnabled(false, for: entry.id) }
                         }
-                        if extensions.settingsPane(for: entry.id) != nil, navigation.selection != .extensionPane(entry.id) {
-                            Button("Options…") { navigation.selection = .extensionPane(entry.id) }
+                        if extensions.settingsPane(for: entry.id) != nil {
+                            Button("Settings…") { navigation.extensionRoute = .settings(entry.id) }
                         }
                     } else {
                         Button("Get") {

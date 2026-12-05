@@ -92,9 +92,7 @@ final class Preferences: ObservableObject {
         notchDisplay = defaults.string(forKey: Key.notchDisplay)
         drawnNotchHeight = defaults.string(forKey: Key.drawnNotchHeight).flatMap(DrawnNotchHeight.init) ?? .menuBar
         hiddenPages = Set(defaults.stringArray(forKey: Key.hiddenPages) ?? [])
-        // Before extensions were opt-in, Folders came switched on; it stays as the user left it.
-        knownExtensions = Set(defaults.stringArray(forKey: Key.knownExtensions)
-            ?? (defaults.bool(forKey: Key.onboarding) ? ["folders"] : []))
+        knownExtensions = Set(defaults.stringArray(forKey: Key.knownExtensions) ?? [])
     }
 
     func setLaunchesAtLogin(_ enabled: Bool) {

@@ -50,7 +50,7 @@ final class ClaudeUsageProvider: UsageProvider, @unchecked Sendable {
         } catch let failure as ProviderFailure where failure.kind == .notConnected {
             if let host = hubs?.routedOrigin(for: .claude)?.host {
                 throw ProviderFailure(.notConnected, "Claude Code sends its requests to \(host), not Anthropic. If that's "
-                    + "a CLIProxyAPI hub, connect it in Settings → AI Usage.")
+                    + "a CLIProxyAPI hub, connect it in Settings → Extensions → AI Usage.")
             }
             throw failure
         }

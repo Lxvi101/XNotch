@@ -87,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             displays?.close()
         case "settings":
             let panes: [String: SettingsPane] = [
-                "general": .general, "music": .music, "lockscreen": .lockScreen,
+                "general": .general, "notch": .music, "music": .music, "lockscreen": .lockScreen,
                 "tray": .shelf, "shelf": .shelf, "extensions": .extensions, "changelog": .changelog, "about": .about
             ]
             let pane = path.first.map { panes[$0] ?? .extensionPane($0) }

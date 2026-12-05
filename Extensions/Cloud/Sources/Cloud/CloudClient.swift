@@ -33,7 +33,7 @@ struct CloudClient: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .notConfigured: "Add your server in Settings → Cloud Links."
+            case .notConfigured: "Add your server in Settings → Extensions → Cloud Links."
             case .server(401, _): "The server didn't accept the access token."
             case .server(413, _): "The file is larger than the server allows."
             case .server(let status, let message): message.isEmpty ? "The server answered \(status)." : message

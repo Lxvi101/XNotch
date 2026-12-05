@@ -1,6 +1,6 @@
 # XNotchKit
 
-Build extensions for XNotch: pages in the notch, keyboard shortcuts, and a pane in Settings. The Folders extension (`Extensions/Folders`) is a complete, small example built only against this kit.
+Build extensions for XNotch: pages in the notch, keyboard shortcuts, and a pane in Settings. The Drives extension (`Extensions/Drives`) is a complete example built only against this kit.
 
 ## How an extension is put together
 

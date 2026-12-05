@@ -2,17 +2,85 @@ import AppKit
 import XNotchKit
 import SwiftUI
 
+/// A place Settings can be opened at, from a link, the notch or a menu.
 enum SettingsPane: Hashable {
     case general, music, lockScreen, shelf, extensions, changelog, about
     case extensionPane(ExtensionID)
 }
 
-@MainActor
-final class SettingsNavigation: ObservableObject {
-    @Published var selection: SettingsPane = .general
+/// The toolbar tabs, like Safari's or Finder's settings. Extensions share one
+/// tab however many are installed, so the window never grows a long sidebar.
+enum SettingsTab: Int, CaseIterable {
+    case general, notch, tray, extensions, about
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .notch: "Notch"
+        case .tray: "Tray"
+        case .extensions: "Extensions"
+        case .about: "About"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .notch: "rectangle.topthird.inset.filled"
+        case .tray: "tray.full"
+        case .extensions: "puzzlepiece.extension"
+        case .about: "info.circle"
+        }
+    }
 }
 
+/// What a tab shows inside: the Extensions list or one extension, About or What's New.
+enum ExtensionRoute: Hashable {
+    /// Its settings, or its store page when it has none.
+    case settings(ExtensionID)
+    case details(ExtensionID)
+
+    var id: ExtensionID {
+        switch self {
+        case .settings(let id), .details(let id): id
+        }
+    }
+}
+
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    @Published var tab: SettingsTab = .general {
+        didSet { if tab != oldValue { onTabChange?(tab) } }
+    }
+    @Published var extensionRoute: ExtensionRoute?
+    @Published var showsChangelog = false
+    /// The window's tab bar follows `tab` through this.
+    var onTabChange: ((SettingsTab) -> Void)?
+
+    func go(to pane: SettingsPane) {
+        switch pane {
+        case .general: tab = .general
+        case .music, .lockScreen: tab = .notch
+        case .shelf: tab = .tray
+        case .extensions:
+            extensionRoute = nil
+            tab = .extensions
+        case .extensionPane(let id):
+            extensionRoute = .settings(id)
+            tab = .extensions
+        case .changelog:
+            showsChangelog = true
+            tab = .about
+        case .about:
+            showsChangelog = false
+            tab = .about
+        }
+    }
+}
+
+/// One tab's content. Each tab is its own hosting view in the window's tab controller.
 struct SettingsView: View {
+    let tab: SettingsTab
     @ObservedObject var navigation: SettingsNavigation
     @ObservedObject var preferences: Preferences
     @ObservedObject var extensions: ExtensionManager
@@ -24,78 +92,60 @@ struct SettingsView: View {
     let onReviewPermissions: () -> Void
 
     var body: some View {
-        // The sidebar always shows, as in System Settings: the window doesn't
-        // resize to make room for it, so collapsing it only squeezed and
-        // re-flowed the pane, and a collapsed sidebar stayed collapsed.
-        NavigationSplitView(columnVisibility: .constant(.all)) {
-            List(selection: $navigation.selection) {
-                Section {
-                    row(.general, "General", "gearshape.fill", .gray)
-                    row(.music, "Music", "music.note", .pink)
-                    row(.lockScreen, "Lock Screen", "lock.fill", .indigo)
-                    row(.shelf, "Tray", "tray.full.fill", .green)
-                }
-                Section("Extensions") {
-                    row(.extensions, "Extension Store", "puzzlepiece.extension.fill", .purple)
-                    ForEach(extensions.installed) { entry in
-                        row(.extensionPane(entry.id), entry.manifest.name, entry.manifest.symbol,
-                            entry.manifest.tint.flatMap(Color.init(hex:)) ?? .blue)
-                    }
-                }
-                Section {
-                    row(.changelog, "What's New", "sparkles", .orange)
-                    row(.about, "About XNotch", "info.circle.fill", .blue)
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
-            .toolbar(removing: .sidebarToggle)
-        } detail: {
-            detail
-                .frame(minWidth: 460)
-        }
-        .frame(minWidth: 680, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
-    }
-
-    private func row(_ pane: SettingsPane, _ title: String, _ symbol: String, _ color: Color) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            SettingsIcon(symbol: symbol, color: color)
-        }
-        .tag(pane)
+        content
+            .frame(minWidth: 680, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
     }
 
     @ViewBuilder
-    private var detail: some View {
-        switch navigation.selection {
+    private var content: some View {
+        switch tab {
         case .general:
             GeneralPane(preferences: preferences, permissions: .shared, extensions: extensions,
                         onReplayOnboarding: onReplayOnboarding, onReviewPermissions: onReviewPermissions)
-                .navigationTitle("General")
-        case .music:
-            MusicPane(preferences: preferences, media: media).navigationTitle("Music")
-        case .lockScreen:
-            LockScreenPane(preferences: preferences, media: media, onPreview: onPreviewLockScreen)
-                .navigationTitle("Lock Screen")
-        case .shelf:
-            ShelfPane(shelf: shelf).navigationTitle("Tray")
+        case .notch:
+            NotchPane(preferences: preferences, extensions: extensions, media: media, onPreviewLockScreen: onPreviewLockScreen)
+        case .tray:
+            ShelfPane(shelf: shelf)
         case .extensions:
-            ExtensionStorePane(extensions: extensions, navigation: navigation).navigationTitle("Extension Store")
-        case .extensionPane(let id):
-            if let entry = extensions.entries.first(where: { $0.id == id }) {
-                // An extension without settings, or one that can't run, shows its store page.
-                if let pane = extensions.settingsPane(for: id) {
-                    pane.navigationTitle(entry.manifest.name)
-                } else {
-                    ExtensionDetailView(entry: entry, extensions: extensions, navigation: navigation)
+            ExtensionsPane(extensions: extensions, preferences: preferences, navigation: navigation)
+        case .about:
+            if navigation.showsChangelog {
+                DrillIn(back: "About", title: "What's New", onBack: { navigation.showsChangelog = false }) {
+                    ChangelogPane()
                 }
             } else {
-                ContentUnavailableView("Extension unavailable", systemImage: "puzzlepiece.extension")
+                AboutPane(updater: updater, onShowChangelog: { navigation.showsChangelog = true })
             }
-        case .changelog:
-            ChangelogPane().navigationTitle("What's New")
-        case .about:
-            AboutPane(updater: updater).navigationTitle("About")
+        }
+    }
+}
+
+/// A page opened from a list in a tab, with a way back. There's no sidebar to
+/// go back with, and the toolbar belongs to the tabs.
+struct DrillIn<Content: View>: View {
+    let back: String
+    let title: String
+    let onBack: () -> Void
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button(action: onBack) {
+                    Label(back, systemImage: "chevron.left")
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("[", modifiers: .command)
+                Spacer()
+            }
+            .overlay {
+                Text(title).font(.headline).lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            Divider()
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -126,10 +176,70 @@ private struct GeneralPane: View {
     @ObservedObject var extensions: ExtensionManager
     let onReplayOnboarding: () -> Void
     let onReviewPermissions: () -> Void
-    @State private var screens = DisplayOption.connected
     /// What running extensions still lack. Extensions don't announce grants,
     /// so it's asked again every couple of seconds while the pane shows.
     @State private var extensionPermissions: [ExtensionManager.PendingPermission] = []
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Open XNotch at login", isOn: Binding(
+                    get: { preferences.launchesAtLogin },
+                    set: { preferences.setLaunchesAtLogin($0) }
+                ))
+                Toggle("Haptic feedback", isOn: $preferences.hapticsEnabled)
+            }
+            Section {
+                ForEach(Permission.requested) { permission in
+                    PermissionRow(permission: permission, isGranted: permissions.isGranted(permission),
+                                  isRequesting: permissions.activeRequest == permission) {
+                        permissions.request(permission)
+                    }
+                }
+                ForEach(extensionPermissions, id: \.key) { pending in
+                    ExtensionPermissionRow(pending: pending, onRequest: onReviewPermissions)
+                }
+            } header: {
+                Text("Permissions")
+            } footer: {
+                Text("XNotch opens the right place in System Settings and shows you what to drag where.")
+                    .foregroundStyle(.secondary)
+            }
+            .task {
+                while !Task.isCancelled {
+                    let pending = extensions.pendingPermissions
+                    if pending.map(\.key) != extensionPermissions.map(\.key) {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { extensionPermissions = pending }
+                    }
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
+            Section {
+                LabeledContent("Settings", value: "⌘ ,")
+                LabeledContent("Close the notch", value: "esc")
+                LabeledContent("Tray: Quick Look, delete", value: "space, ⌫")
+            } header: {
+                Text("Keyboard")
+            } footer: {
+                Text("Shortcuts work when you've opened the notch with a click, or clicked into it.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Button("Show Welcome Tour", action: onReplayOnboarding)
+                Button("Quit XNotch", role: .destructive) { NSApp.terminate(nil) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Everything the notch itself shows: the pills, the pages, which display, Music and the Lock Screen.
+private struct NotchPane: View {
+    @ObservedObject var preferences: Preferences
+    @ObservedObject var extensions: ExtensionManager
+    let media: NowPlayingService
+    let onPreviewLockScreen: () -> Void
+    @State private var screens = DisplayOption.connected
 
     /// Every page the notch can show, in the user's order. Music is listed
     /// whenever it's on, even with nothing playing.
@@ -191,13 +301,6 @@ private struct GeneralPane: View {
 
     var body: some View {
         Form {
-            Section {
-                Toggle("Open XNotch at login", isOn: Binding(
-                    get: { preferences.launchesAtLogin },
-                    set: { preferences.setLaunchesAtLogin($0) }
-                ))
-                Toggle("Haptic feedback", isOn: $preferences.hapticsEnabled)
-            }
             Section {
                 Toggle(isOn: $preferences.showsDestinationPills) {
                     Text("Show destinations on hover")
@@ -264,45 +367,8 @@ private struct GeneralPane: View {
                 Text("Drag to reorder, or drag the icons in the open notch. Drag a page below Hidden to take it out of the pills and the open notch. Music and the tray always stay. The first four sit left of the camera, the rest on its right. Music only shows while something plays.")
                     .foregroundStyle(.secondary)
             }
-            Section {
-                ForEach(Permission.requested) { permission in
-                    PermissionRow(permission: permission, isGranted: permissions.isGranted(permission),
-                                  isRequesting: permissions.activeRequest == permission) {
-                        permissions.request(permission)
-                    }
-                }
-                ForEach(extensionPermissions, id: \.key) { pending in
-                    ExtensionPermissionRow(pending: pending, onRequest: onReviewPermissions)
-                }
-            } header: {
-                Text("Permissions")
-            } footer: {
-                Text("XNotch opens the right place in System Settings and shows you what to drag where.")
-                    .foregroundStyle(.secondary)
-            }
-            .task {
-                while !Task.isCancelled {
-                    let pending = extensions.pendingPermissions
-                    if pending.map(\.key) != extensionPermissions.map(\.key) {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { extensionPermissions = pending }
-                    }
-                    try? await Task.sleep(for: .seconds(2))
-                }
-            }
-            Section {
-                LabeledContent("Settings", value: "⌘ ,")
-                LabeledContent("Close the notch", value: "esc")
-                LabeledContent("Tray: Quick Look, delete", value: "space, ⌫")
-            } header: {
-                Text("Keyboard")
-            } footer: {
-                Text("Shortcuts work when you've opened the notch with a click, or clicked into it.")
-                    .foregroundStyle(.secondary)
-            }
-            Section {
-                Button("Show Welcome Tour", action: onReplayOnboarding)
-                Button("Quit XNotch", role: .destructive) { NSApp.terminate(nil) }
-            }
+            MusicSections(preferences: preferences, media: media)
+            LockScreenSections(preferences: preferences, media: media, onPreview: onPreviewLockScreen)
         }
         .formStyle(.grouped)
     }
@@ -372,13 +438,13 @@ private struct PermissionRow: View {
     }
 }
 
-private struct MusicPane: View {
+private struct MusicSections: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var media: NowPlayingService
 
     var body: some View {
-        Form {
-            Section {
+        Group {
+            Section("Music") {
                 Toggle(isOn: $preferences.showsMediaInNotch) {
                     Text("Show Now Playing in the notch")
                     Text("Artwork and a visualizer sit beside the camera while something plays. Hover the right side for play and pause.")
@@ -414,7 +480,6 @@ private struct MusicPane: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private func appName(_ bundleIdentifier: String) -> String {
@@ -423,7 +488,7 @@ private struct MusicPane: View {
     }
 }
 
-private struct LockScreenPane: View {
+private struct LockScreenSections: View {
     @ObservedObject var preferences: Preferences
     let media: NowPlayingService
     let onPreview: () -> Void
@@ -435,8 +500,8 @@ private struct LockScreenPane: View {
     }()
 
     var body: some View {
-        Form {
-            Section {
+        Group {
+            Section("Lock Screen") {
                 Toggle(isOn: $preferences.lockScreenMediaEnabled) {
                     Text("Media controls on the Lock Screen")
                     Text("While your Mac is locked and something is playing, a Now Playing card sits below the clock.")
@@ -461,13 +526,12 @@ private struct LockScreenPane: View {
                         .disabled(!preferences.lockScreenMediaEnabled)
                 }
             } header: {
-                Text("Preview")
+                Text("Lock Screen Preview")
             } footer: {
                 Text("The preview shows the card over your desktop for a few seconds; click anywhere to dismiss it.")
                     .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -505,6 +569,7 @@ private struct ShelfPane: View {
 
 private struct AboutPane: View {
     @ObservedObject var updater: SoftwareUpdater
+    let onShowChangelog: () -> Void
 
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
@@ -522,6 +587,23 @@ private struct AboutPane: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
+            }
+            Section {
+                Button(action: onShowChangelog) {
+                    HStack {
+                        Label {
+                            Text("What's New")
+                        } icon: {
+                            SettingsIcon(symbol: "sparkles", color: .orange)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             Section("Updates") {
                 Toggle("Automatically check for updates", isOn: Binding(

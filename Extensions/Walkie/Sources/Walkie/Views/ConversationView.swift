@@ -89,7 +89,7 @@ struct ConversationView: View {
                         .foregroundStyle(contact.verified ? accent : .white.opacity(0.3))
                         .help(contact.verified
                               ? "Keys checked. End-to-end encrypted with X-Wing (ML-KEM-768 + X25519), signed with ML-DSA-65 and Ed25519."
-                              : "End-to-end encrypted. Compare safety numbers in Settings → Walkie to check the keys.")
+                              : "End-to-end encrypted. Compare safety numbers in Settings → Extensions → Walkie to check the keys.")
                 }
                 Text(statusText)
                     .font(.system(size: 10.5, weight: .medium))
@@ -119,7 +119,7 @@ struct ConversationView: View {
     private var requestBanner: some View {
         HStack(spacing: 6) {
             Image(systemName: "person.badge.plus").font(.system(size: 10, weight: .semibold))
-            Text("\(contact.firstName) added you. Answer in Settings → Walkie.")
+            Text("\(contact.firstName) added you. Answer in Settings → Extensions → Walkie.")
         }
         .font(.system(size: 10.5, weight: .medium))
         .foregroundStyle(.white.opacity(0.6))

@@ -34,7 +34,7 @@ enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
     var signInHint: String {
         switch self {
         case .claude: "Sign in with Claude Code: run `claude` in Terminal and choose your Claude subscription."
-        case .cursor: "Sign in to the Cursor app, or sign in from Settings → AI Usage."
+        case .cursor: "Sign in to the Cursor app, or sign in from Settings → Extensions → AI Usage."
         case .codex: "Sign in with the Codex CLI: run `codex login` and choose ChatGPT."
         }
     }

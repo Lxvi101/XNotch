@@ -313,7 +313,7 @@ struct ClaudeCredentialLocator: Sendable {
         }
         guard keychainAllowed else {
             throw ProviderFailure(.needsKeychainAccess,
-                                  "Claude Code keeps its login in your Keychain. Allow access in Settings → AI Usage.")
+                                  "Claude Code keeps its login in your Keychain. Allow access in Settings → Extensions → AI Usage.")
         }
         switch keychain.read(service: Self.keychainService, interactive: interactive) {
         case let .found(data):
@@ -330,10 +330,10 @@ struct ClaudeCredentialLocator: Sendable {
             throw ProviderFailure(.notConnected, AIProviderID.claude.signInHint)
         case .interactionRequired:
             throw ProviderFailure(.needsKeychainAccess,
-                                  "macOS needs your OK before XNotch reads Claude Code's login. Allow access in Settings → AI Usage.")
+                                  "macOS needs your OK before XNotch reads Claude Code's login. Allow access in Settings → Extensions → AI Usage.")
         case .denied:
             throw ProviderFailure(.needsKeychainAccess,
-                                  "Keychain access was denied. Allow access in Settings → AI Usage and choose Always Allow.")
+                                  "Keychain access was denied. Allow access in Settings → Extensions → AI Usage and choose Always Allow.")
         case let .failed(status):
             throw ProviderFailure(.unavailable, "Couldn't read Claude Code's Keychain login (\(status)).")
         }

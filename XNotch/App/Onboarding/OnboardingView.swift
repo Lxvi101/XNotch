@@ -379,7 +379,7 @@ private struct StepUnderlay: View {
 
     var body: some View {
         let showing = state.step == .pills && state.showsContent
-        let items: [(String, String)] = [("music.note", "Music"), ("tray.full.fill", "Tray"), ("folder.fill", "Folders")]
+        let items: [(String, String)] = [("music.note", "Music"), ("tray.full.fill", "Tray"), ("note.text", "Notes")]
         HStack(spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 let out = showing && state.demo >= 1

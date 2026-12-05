@@ -221,7 +221,7 @@ final class CursorUsageProvider: UsageProvider, @unchecked Sendable {
             case .interactionRequired, .denied:
                 if logins.isEmpty {
                     throw ProviderFailure(.needsKeychainAccess,
-                                          "macOS needs your OK before XNotch reads its saved Cursor sign-in. Sign in again in Settings → AI Usage.")
+                                          "macOS needs your OK before XNotch reads its saved Cursor sign-in. Sign in again in Settings → Extensions → AI Usage.")
                 }
             case .notFound, .failed:
                 break

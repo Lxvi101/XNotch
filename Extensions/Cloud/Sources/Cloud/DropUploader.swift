@@ -224,12 +224,12 @@ struct FileGone: LocalizedError {
 
 struct EncryptionUnsupported: LocalizedError {
     var errorDescription: String? {
-        "Your server can't store encrypted links yet. Update it from the Server folder, or turn off encryption in Settings → Cloud Links."
+        "Your server can't store encrypted links yet. Update it from the Server folder, or turn off encryption in Settings → Extensions → Cloud Links."
     }
 }
 
 struct EncryptionNeedsHTTPS: LocalizedError {
     var errorDescription: String? {
-        "Browsers only decrypt encrypted links over https. Use an https server, or turn off encryption in Settings → Cloud Links."
+        "Browsers only decrypt encrypted links over https. Use an https server, or turn off encryption in Settings → Extensions → Cloud Links."
     }
 }

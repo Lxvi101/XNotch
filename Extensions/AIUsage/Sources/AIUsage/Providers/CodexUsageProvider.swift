@@ -39,7 +39,7 @@ final class CodexUsageProvider: UsageProvider, @unchecked Sendable {
             // Codex talks to a proxy, so its auth.json only holds the proxy's key.
             if let host = hubs?.routedOrigin(for: .codex)?.host {
                 throw ProviderFailure(.notConnected, "Codex sends its requests to \(host), not ChatGPT. If that's a "
-                    + "CLIProxyAPI hub, connect it in Settings → AI Usage.")
+                    + "CLIProxyAPI hub, connect it in Settings → Extensions → AI Usage.")
             }
             throw failure
         }
