@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
-    case claude, cursor, codex
+    case claude, cursor, codex, antigravity
 
     var id: String { rawValue }
 
@@ -11,6 +11,7 @@ enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: "Claude Code"
         case .cursor: "Cursor"
         case .codex: "Codex"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -19,6 +20,7 @@ enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: "sparkle"
         case .cursor: "cursorarrow.rays"
         case .codex: "chevron.left.forwardslash.chevron.right"
+        case .antigravity: "atom"
         }
     }
 
@@ -27,6 +29,7 @@ enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: "#D97757"
         case .cursor: "#A9B4C2"
         case .codex: "#10A37F"
+        case .antigravity: "#7C8CFF"
         }
     }
 
@@ -36,6 +39,7 @@ enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: "Sign in with Claude Code: run `claude` in Terminal and choose your Claude subscription."
         case .cursor: "Sign in to the Cursor app, or sign in from Settings → Extensions → AI Usage."
         case .codex: "Sign in with the Codex CLI: run `codex login` and choose ChatGPT."
+        case .antigravity: "Add your Google account to your CLIProxyAPI hub from Settings → Extensions → AI Usage."
         }
     }
 
@@ -44,6 +48,7 @@ enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: URL(string: "https://docs.anthropic.com/en/docs/claude-code/setup")!
         case .cursor: URL(string: "https://cursor.com/dashboard")!
         case .codex: URL(string: "https://developers.openai.com/codex/cli")!
+        case .antigravity: URL(string: "https://antigravity.google")!
         }
     }
 }

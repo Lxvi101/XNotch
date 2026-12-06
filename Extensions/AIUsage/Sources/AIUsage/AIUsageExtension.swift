@@ -46,6 +46,7 @@ final class AIUsageExtension: XNotchExtension {
             ClaudeUsageProvider(transport: transport, keychainAllowed: { mirror.value.claudeKeychainAccess }, hubs: hubs),
             CursorUsageProvider(transport: transport, secrets: keychain, preference: { mirror.value.cursorSource }),
             CodexUsageProvider(transport: transport, codexHome: codexHome, hubs: hubs),
+            AntigravityUsageProvider(transport: transport, hubs: hubs),
         ], log: host.log)
         self.coordinator = coordinator
 
@@ -228,20 +229,64 @@ final class AIUsageExtension: XNotchExtension {
         coordinator?.refresh(served, trigger: .manual)
         host?.feedback.tick()
 
-        let found = [AIProviderID.codex, .claude].compactMap { id -> String? in
-            guard let count = inventory[id], count > 0 else { return nil }
-            return "\(count) \(id == .codex ? "Codex" : "Claude") login\(count == 1 ? "" : "s")"
+        if (inventory[.antigravity] ?? 0) > 0, !store.settings.isEnabled(.antigravity) {
+            store.settings.enabled.insert(.antigravity)
         }
-        var summary = found.isEmpty ? "Connected, but the hub has no Claude or Codex logins yet."
+        coordinator?.refresh([.antigravity], trigger: .manual)
+        store.setHubInventory(inventory)
+        let found = [AIProviderID.codex, .claude, .antigravity].compactMap { id -> String? in
+            guard let count = inventory[id], count > 0 else { return nil }
+            return "\(count) \(id == .claude ? "Claude" : id.displayName) login\(count == 1 ? "" : "s")"
+        }
+        var summary = found.isEmpty ? "Connected, but the hub has no logins yet."
             : "Connected. Found \(found.joined(separator: " and "))."
-        if served.isEmpty { summary += " Neither Claude Code nor Codex sends its requests to this hub, though." }
+        if served.isEmpty, found.isEmpty == false, (inventory[.antigravity] ?? 0) == 0 {
+            summary += " Neither Claude Code nor Codex sends its requests to this hub, though."
+        }
         return .success(summary)
     }
 
     func disconnectHub() {
         hubs.forget()
         checkProxies()
-        coordinator?.refresh([.claude, .codex], trigger: .manual)
+        coordinator?.refresh([.claude, .codex, .antigravity], trigger: .manual)
+    }
+
+    /// The hub XNotch reads, whatever the tools point at. Antigravity's logins can only live there.
+    var connectedHubHost: String? { hubs.connectedHub()?.host }
+
+    /// Where a hub could be found to connect: the address Claude Code or Codex already uses.
+    var suggestedHubAddress: String? {
+        [AIProviderID.claude, .codex].lazy.compactMap { self.hubs.routedOrigin(for: $0)?.absoluteString }.first
+    }
+
+    /// Starts signing a new account in to the hub: the user only signs in, in their browser.
+    func addHubAccount(_ id: AIProviderID) -> HubAccountLogin? {
+        guard let hub = hubs.connectedHub(), let transport else { return nil }
+        let login = HubAccountLogin(provider: id, hub: hub, transport: transport,
+                                    openURL: { [weak self] in self?.open($0) },
+                                    onFinish: { [weak self] in self?.hubAccountAdded(id) })
+        login.start()
+        return login
+    }
+
+    private func hubAccountAdded(_ id: AIProviderID) {
+        if !store.settings.isEnabled(id) { store.settings.enabled.insert(id) }
+        coordinator?.refresh([id], trigger: .manual)
+        refreshHubInventory()
+        host?.feedback.tick()
+    }
+
+    /// How many logins the hub holds per provider, for Settings to show.
+    func refreshHubInventory() {
+        guard let hub = hubs.connectedHub(), let transport else {
+            store.setHubInventory([:])
+            return
+        }
+        Task { [weak self] in
+            let inventory = (try? await hub.inventory(transport: transport)) ?? [:]
+            self?.store.setHubInventory(inventory)
+        }
     }
 
     func open(_ url: URL) {

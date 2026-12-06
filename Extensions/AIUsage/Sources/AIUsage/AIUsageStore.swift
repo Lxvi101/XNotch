@@ -14,6 +14,7 @@ struct AIUsageSettings: Equatable, Sendable {
     var cursorSource: CursorSourcePreference = .automatic
     var badgesNearLimit = false
     var showsTodayPace = false
+    var layout = UsageLayout()
 
     static let refreshChoices = [1, 2, 5, 10, 15, 30, 60]
 
@@ -23,6 +24,10 @@ struct AIUsageSettings: Equatable, Sendable {
         var settings = AIUsageSettings()
         if let raw = defaults.array(forKey: Keys.enabled) as? [String] {
             settings.enabled = Set(raw.compactMap(AIProviderID.init(rawValue:)))
+            // A provider added since these settings were saved starts switched on, like on a fresh install.
+            let known = (defaults.array(forKey: Keys.knownProviders) as? [String]).map { Set($0) }
+                ?? ["claude", "cursor", "codex"]
+            settings.enabled.formUnion(AIProviderID.allCases.filter { !known.contains($0.rawValue) })
         }
         settings.showsRemaining = defaults.object(forKey: Keys.showsRemaining) as? Bool ?? settings.showsRemaining
         if let minutes = defaults.object(forKey: Keys.refreshMinutes) as? Int, refreshChoices.contains(minutes) {
@@ -35,11 +40,13 @@ struct AIUsageSettings: Equatable, Sendable {
         settings.cursorSource = defaults.string(forKey: Keys.cursorSource).flatMap(CursorSourcePreference.init) ?? .automatic
         settings.badgesNearLimit = defaults.object(forKey: Keys.badgesNearLimit) as? Bool ?? settings.badgesNearLimit
         settings.showsTodayPace = defaults.object(forKey: Keys.showsTodayPace) as? Bool ?? settings.showsTodayPace
+        settings.layout = UsageLayout(encoded: defaults.object(forKey: Keys.layout))
         return settings
     }
 
     fileprivate func save(to defaults: UserDefaults) {
         defaults.set(AIProviderID.allCases.filter(enabled.contains).map(\.rawValue), forKey: Keys.enabled)
+        defaults.set(AIProviderID.allCases.map(\.rawValue), forKey: Keys.knownProviders)
         defaults.set(showsRemaining, forKey: Keys.showsRemaining)
         defaults.set(refreshMinutes, forKey: Keys.refreshMinutes)
         defaults.set(slowerOnLowPower, forKey: Keys.slowerOnLowPower)
@@ -49,10 +56,12 @@ struct AIUsageSettings: Equatable, Sendable {
         defaults.set(cursorSource.rawValue, forKey: Keys.cursorSource)
         defaults.set(badgesNearLimit, forKey: Keys.badgesNearLimit)
         defaults.set(showsTodayPace, forKey: Keys.showsTodayPace)
+        defaults.set(layout.encoded, forKey: Keys.layout)
     }
 
     enum Keys {
         static let enabled = "enabledProviders"
+        static let knownProviders = "knownProviders"
         static let showsRemaining = "showsRemaining"
         static let refreshMinutes = "refreshMinutes"
         static let slowerOnLowPower = "slowerOnLowPower"
@@ -62,6 +71,7 @@ struct AIUsageSettings: Equatable, Sendable {
         static let cursorSource = "cursorSource"
         static let badgesNearLimit = "badgesNearLimit"
         static let showsTodayPace = "showsTodayPace"
+        static let layout = "layout.v1"
         static let snapshots = "snapshots.v1"
     }
 }
@@ -100,6 +110,8 @@ final class AIUsageStore: ObservableObject {
     @Published var isSigningInToCursor = false
     /// What Claude Code and Codex send their requests to: the provider, a CLIProxyAPI hub, another proxy.
     @Published private(set) var proxyRoutes: [AIProviderID: ProxyRoute] = [:]
+    /// How many logins the connected hub holds per provider.
+    @Published private(set) var hubInventory: [AIProviderID: Int] = [:]
     /// macOS reports no usable network path. A Wi-Fi that's up but goes nowhere still counts as online.
     @Published private(set) var isOffline = false {
         didSet { if isOffline != oldValue { onChange?() } }
@@ -148,9 +160,15 @@ final class AIUsageStore: ObservableObject {
         AIProviderID.allCases.filter(settings.isEnabled)
     }
 
-    /// What the notch shows: switched-on subscriptions with a reading. Setting one up happens in Settings.
+    /// What the notch shows: switched-on subscriptions with a reading, in the user's order. Setting one up
+    /// happens in Settings.
     var connectedProviders: [AIProviderID] {
-        visibleProviders.filter { states[$0]?.snapshot != nil }
+        settings.layout.arranged(visibleProviders.filter { states[$0]?.snapshot != nil })
+    }
+
+    /// The page's tiles, packed the way the user arranged them.
+    var grid: BentoGrid {
+        BentoGrid(connectedProviders.map { ($0, settings.layout.size(of: $0)) })
     }
 
     /// Whether a switched-on subscription is still being read for the first time.
@@ -203,6 +221,10 @@ final class AIUsageStore: ObservableObject {
 
     func setProxyRoute(_ route: ProxyRoute?, for id: AIProviderID) {
         if proxyRoutes[id] != route { proxyRoutes[id] = route }
+    }
+
+    func setHubInventory(_ inventory: [AIProviderID: Int]) {
+        if hubInventory != inventory { hubInventory = inventory }
     }
 
     func setSavedCursorCookie(_ saved: Bool) {

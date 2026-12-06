@@ -7,6 +7,12 @@ struct AIUsageSettingsPane: View {
 
     var body: some View {
         Form {
+            Section {
+                LayoutCustomizer(store: store, extension: `extension`)
+            } header: {
+                Text("Layout")
+            }
+
             Section("Subscriptions") {
                 ForEach(AIProviderID.allCases) { id in
                     SubscriptionRow(provider: id, store: store, extension: `extension`)
@@ -35,7 +41,10 @@ struct AIUsageSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { `extension`.checkProxies() }
+        .onAppear {
+            `extension`.checkProxies()
+            `extension`.refreshHubInventory()
+        }
     }
 }
 
@@ -45,6 +54,7 @@ private struct SubscriptionRow: View {
     let `extension`: AIUsageExtension
 
     @State private var connectingTo: HubAddress?
+    @State private var login: HubAccountLogin?
 
     private var state: ProviderState { store.state(for: provider) }
     private var isOn: Bool { store.settings.isEnabled(provider) }
@@ -79,8 +89,14 @@ private struct SubscriptionRow: View {
         .sheet(item: $connectingTo) { address in
             HubConnectSheet(address: address.text, extension: `extension`)
         }
+        .sheet(item: $login) { login in
+            HubLoginSheet(login: login)
+        }
         if isOn, let setup = hubSetup ?? setup {
             setup
+        }
+        if isOn, provider != .antigravity, case .connected = store.proxyRoutes[provider] {
+            addAccountRow
         }
     }
 
@@ -197,8 +213,32 @@ private struct SubscriptionRow: View {
             if state.status == .notConnected || state.status == .unauthorized {
                 return AnyView(instruction("Run `codex login` in Terminal and choose ChatGPT."))
             }
+        case .antigravity:
+            guard let host = `extension`.connectedHubHost else {
+                return AnyView(LabeledContent {
+                    Button("Connect Hub…") { connectingTo = HubAddress(text: `extension`.suggestedHubAddress ?? "") }
+                } label: {
+                    caption("Antigravity's limits come from a CLIProxyAPI hub. Connect yours, then sign in with Google.")
+                })
+            }
+            return AnyView(addAccountRow(hint: "Through your hub at \(host)."))
         }
         return nil
+    }
+
+    private var hubCount: Int { store.hubInventory[provider] ?? 0 }
+
+    private var addAccountRow: some View { addAccountRow(hint: nil) }
+
+    /// Signs another account in to the hub: one click, then the provider's own page in the browser.
+    private func addAccountRow(hint: String?) -> some View {
+        LabeledContent {
+            Button(hubCount == 0 ? "Sign In…" : "Add Account…") { login = `extension`.addHubAccount(provider) }
+        } label: {
+            let count = hubCount == 0 ? "No \(provider.displayName) accounts on your hub yet."
+                : "\(hubCount) account\(hubCount == 1 ? "" : "s") on your hub."
+            caption([hint, count].compactMap { $0 }.joined(separator: " "))
+        }
     }
 
     private func instruction(_ text: LocalizedStringKey) -> some View {
@@ -206,6 +246,106 @@ private struct SubscriptionRow: View {
             Button("Refresh") { `extension`.refresh(provider) }
         } label: {
             Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+extension HubAccountLogin: Identifiable {
+    nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
+}
+
+/// Follows a hub sign-in: the browser does the work, this only says where things stand.
+private struct HubLoginSheet: View {
+    @ObservedObject var login: HubAccountLogin
+    @Environment(\.dismiss) private var dismiss
+    @State private var pasted = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill((Color(hex: login.provider.tintHex) ?? .gray).gradient)
+                    .frame(width: 38, height: 38)
+                    .overlay {
+                        Image(systemName: login.provider.symbol)
+                            .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Add \(login.provider.displayName) Account").font(.headline)
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            status
+            HStack {
+                Spacer()
+                switch login.phase {
+                case .done:
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                case .failed:
+                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Try Again") { login.restart() }.keyboardShortcut(.defaultAction)
+                default:
+                    Button("Cancel") { login.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .onDisappear { login.cancel() }
+    }
+
+    private var subtitle: String {
+        switch login.provider {
+        case .antigravity: "Sign in with the Google account you use for Antigravity."
+        default: "Sign in with the account you want your hub to use."
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch login.phase {
+        case .starting:
+            row { ProgressView().controlSize(.small) } text: { Text("Asking your hub…") }
+        case let .inBrowser(canCatch):
+            VStack(alignment: .leading, spacing: 10) {
+                row { ProgressView().controlSize(.small) } text: {
+                    Text("Finish signing in in your browser.")
+                }
+                Button("Open Sign-In Page Again") { login.reopen() }
+                    .buttonStyle(.link)
+                if !canCatch {
+                    Text("After signing in, your browser shows an error page. Copy its address and paste it here:")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        TextField("http://localhost:…", text: $pasted)
+                            .onSubmit { login.submit(pasted: pasted) }
+                        Button("Continue") { login.submit(pasted: pasted) }.disabled(pasted.isEmpty)
+                    }
+                }
+            }
+        case .finishing:
+            row { ProgressView().controlSize(.small) } text: { Text("Your hub is adding the account…") }
+        case .done:
+            row {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3)
+            } text: {
+                Text("Added. Its limits show up in the notch in a moment.")
+            }
+        case let .failed(message):
+            row {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title3)
+            } text: {
+                Text(message).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func row<Icon: View, Label: View>(@ViewBuilder icon: () -> Icon, @ViewBuilder text: () -> Label) -> some View {
+        HStack(spacing: 10) {
+            icon().frame(width: 22)
+            text().font(.callout)
         }
     }
 }

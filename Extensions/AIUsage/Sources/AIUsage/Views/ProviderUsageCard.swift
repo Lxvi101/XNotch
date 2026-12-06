@@ -1,10 +1,10 @@
 import SwiftUI
 import XNotchKit
 
-/// A provider at a glance: its name and up to two quotas as big numbers, each with a bar and the
-/// time to its reset (the local reset time while hovered). Today's share of a weekly limit marks that
-/// limit's bar, and takes the free lane when there is one. Click for details. Only connected
-/// subscriptions get a tile: setting one up happens in Settings, never in the notch.
+/// A provider at a glance, in the size the user gave its tile: its name and its tightest limits as big
+/// numbers, each with a bar and the time to its reset (the local reset time while hovered). Today's share
+/// of a weekly limit marks that limit's bar, and takes a free lane when there is one. Click for details.
+/// Only connected subscriptions get a tile: setting one up happens in Settings, never in the notch.
 struct ProviderTile: View {
     struct Actions {
         var select: () -> Void
@@ -12,52 +12,31 @@ struct ProviderTile: View {
         var refreshAll: () -> Void
     }
 
-    static let height: CGFloat = 146
+    /// The page's tile area: two rows of cells.
+    static let height: CGFloat = 152
 
     let provider: AIProviderID
     let state: ProviderState
+    let size: TileSize
     let showsRemaining: Bool
     let showsTodayPace: Bool
     let now: Date
     let namespace: Namespace.ID
     let actions: Actions
 
-    private var tint: Color { Color(hex: provider.tintHex) ?? .white }
-
     var body: some View {
         NotchHoverReader { hovered in
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                Spacer(minLength: 0)
-                if let snapshot = state.snapshot, !snapshot.coreWindows.isEmpty {
-                    let windows = snapshot.coreWindows.prefix(2)
-                    let pace = showsTodayPace ? snapshot.todayPace(at: now) : nil
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let pace, windows.count < 2 {
-                            TodayGlance(pace: pace, showsResetTime: hovered, now: now)
-                        }
-                        ForEach(windows) { window in
-                            WindowGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
-                                         showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
-                        }
-                    }
-                } else {
-                    Text("–")
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
-                        .foregroundStyle(KitStyle.tertiaryText)
+            TileFace(provider: provider, state: state, size: size, showsRemaining: showsRemaining,
+                     showsTodayPace: showsTodayPace, now: now, hovered: hovered)
+                .background {
+                    RoundedRectangle(cornerRadius: KitStyle.tileCornerRadius, style: .continuous)
+                        .fill(.white.opacity(hovered ? 0.09 : 0.06))
+                        .matchedGeometryEffect(id: provider, in: namespace)
                 }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: Self.height, alignment: .topLeading)
-            .background {
-                RoundedRectangle(cornerRadius: KitStyle.tileCornerRadius, style: .continuous)
-                    .fill(.white.opacity(hovered ? 0.09 : 0.06))
-                    .matchedGeometryEffect(id: provider, in: namespace)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: KitStyle.tileCornerRadius, style: .continuous))
-            .onTapGesture(perform: actions.select)
-            .scaleEffect(hovered ? 1.015 : 1)
-            .animation(KitMotion.content, value: hovered)
+                .contentShape(RoundedRectangle(cornerRadius: KitStyle.tileCornerRadius, style: .continuous))
+                .onTapGesture(perform: actions.select)
+                .scaleEffect(hovered ? 1.015 : 1)
+                .animation(KitMotion.content, value: hovered)
         }
         .notchContextMenu {
             [.action("Refresh", symbol: "arrow.clockwise", handler: actions.refresh),
@@ -67,6 +46,81 @@ struct ProviderTile: View {
         .accessibilityLabel(provider.displayName)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(named: "Show details", actions.select)
+    }
+}
+
+/// What a tile shows, without any notch interaction, so Settings can draw the same tile in its preview.
+struct TileFace: View {
+    let provider: AIProviderID
+    let state: ProviderState
+    let size: TileSize
+    let showsRemaining: Bool
+    let showsTodayPace: Bool
+    let now: Date
+    var hovered = false
+
+    private var tint: Color { Color(hex: provider.tintHex) ?? .white }
+
+    /// The limits that fit: the glance ones first, then the rest.
+    private func lanes(_ snapshot: ProviderUsageSnapshot, _ count: Int) -> [QuotaWindow] {
+        Array((snapshot.coreWindows + snapshot.extraWindows).prefix(count))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Spacer(minLength: 0)
+            if let snapshot = state.snapshot, !snapshot.windows.isEmpty {
+                content(snapshot)
+            } else {
+                Text("–")
+                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    .foregroundStyle(KitStyle.tertiaryText)
+            }
+        }
+        .padding(size.rows == 1 ? 9 : 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func content(_ snapshot: ProviderUsageSnapshot) -> some View {
+        let pace = showsTodayPace ? snapshot.todayPace(at: now) : nil
+        switch size {
+        case .small:
+            if let window = lanes(snapshot, 1).first {
+                CompactGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                              showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
+            }
+        case .wide:
+            HStack(alignment: .bottom, spacing: 12) {
+                ForEach(lanes(snapshot, 2)) { window in
+                    CompactGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                                  showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
+                }
+            }
+        case .tall:
+            let windows = Array(snapshot.coreWindows.prefix(2)).nonEmptyOr(lanes(snapshot, 2))
+            VStack(alignment: .leading, spacing: 10) {
+                if let pace, windows.count < 2 {
+                    TodayGlance(pace: pace, showsResetTime: hovered, now: now)
+                }
+                ForEach(windows) { window in
+                    WindowGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                                 showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
+                }
+            }
+        case .large:
+            let windows = lanes(snapshot, 4)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], alignment: .leading, spacing: 10) {
+                if let pace, windows.count < 4 {
+                    TodayGlance(pace: pace, showsResetTime: hovered, now: now)
+                }
+                ForEach(windows) { window in
+                    WindowGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                                 showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
+                }
+            }
+        }
     }
 
     private var header: some View {
@@ -79,6 +133,7 @@ struct ProviderTile: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(state.snapshot == nil ? KitStyle.tertiaryText : KitStyle.secondaryText)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
             Spacer(minLength: 0)
             if state.snapshot != nil, let color = Palette.status(state.status) {
                 Circle().fill(color).frame(width: 6, height: 6)
@@ -87,8 +142,60 @@ struct ProviderTile: View {
         }
         .frame(height: 16)
     }
-
 }
+
+private extension Array {
+    func nonEmptyOr(_ other: [Element]) -> [Element] { isEmpty ? other : self }
+}
+
+/// One limit for a one-row tile: the number, its name and reset stacked beside it, and a bar.
+private struct CompactGlance: View {
+    let window: QuotaWindow
+    let pace: TodayPace?
+    let showsRemaining: Bool
+    let showsResetTime: Bool
+    let now: Date
+
+    var body: some View {
+        let shown = showsRemaining ? window.displayRemaining : window.displayUsed
+        let label = window.shortLabel ?? window.label
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 4) {
+                Text(UsageFormat.percent(shown))
+                    .font(.system(size: 20, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(shown == nil ? KitStyle.tertiaryText : KitStyle.primaryText)
+                    .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
+                Spacer(minLength: 2)
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(showsRemaining ? "\(label) left" : label)
+                    if let resetsAt = window.resetsAt {
+                        Text(resetsAt <= now ? "now" : showsResetTime ? UsageFormat.resetTime(resetsAt, now: now)
+                             : UsageFormat.countdown(to: resetsAt, from: now))
+                            .contentTransition(.numericText())
+                    } else if let detail = window.detail {
+                        Text(detail)
+                    }
+                }
+                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(KitStyle.tertiaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            }
+            .frame(height: 24)
+            UsageBar(fraction: shown.map { $0 / 100 }, marker: pace?.marker(showsRemaining: showsRemaining),
+                     color: Palette.fill(usedPercent: window.displayUsed))
+                .frame(height: 3)
+        }
+        .animation(KitMotion.content, value: showsResetTime)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(window.label)
+        .accessibilityValue(WindowAccessibility.value(window, showsRemaining: showsRemaining, now: now))
+    }
+}
+
 
 /// "54%", a bar, and the reset: the countdown, or the local time while hovered.
 private struct GlanceLane: View {

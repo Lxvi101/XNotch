@@ -25,7 +25,9 @@ enum TransportError: Error, Equatable {
 /// Ephemeral URLSession: no cookie jar, no URL cache, no credential store, and no redirects, so a
 /// bearer token or cookie only ever goes to the host it was written for.
 final class URLSessionTransport: NSObject, HTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
-    static let allowedHosts: Set<String> = ["api.anthropic.com", "cursor.com", "api2.cursor.sh", "chatgpt.com", "chat.openai.com"]
+    static let allowedHosts: Set<String> = ["api.anthropic.com", "cursor.com", "api2.cursor.sh", "chatgpt.com", "chat.openai.com",
+                                            "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com",
+                                            "daily-cloudcode-pa.sandbox.googleapis.com"]
 
     private let session: URLSession
     private let extraHosts: @Sendable () -> Set<String>

@@ -19,6 +19,8 @@ struct CLIProxyHub: Equatable, Sendable {
         /// The hub's auth file name: stable across token refreshes, so it orders and keys the login.
         var id: String
         var email: String?
+        /// The Google Cloud project an Antigravity login draws its quota from.
+        var projectID: String? = nil
     }
 
     /// The hub's logins for one provider (`codex`, `claude`), in a stable order. Cooling-down logins stay
@@ -61,7 +63,8 @@ struct CLIProxyHub: Equatable, Sendable {
                   let index = (file["auth_index"] as? String).nonEmpty else { return nil }
             let id = (file["id"] as? String).nonEmpty ?? (file["name"] as? String).nonEmpty ?? index
             return (provider, Account(authIndex: index, id: id,
-                                      email: (file["email"] as? String).nonEmpty ?? (file["account"] as? String).nonEmpty))
+                                      email: (file["email"] as? String).nonEmpty ?? (file["account"] as? String).nonEmpty,
+                                      projectID: (file["project_id"] as? String).nonEmpty))
         }
         .sorted { $0.1.id < $1.1.id }
     }
@@ -331,6 +334,12 @@ struct CLIProxyHubLocator: Sendable {
         return saved.hub
     }
 
+    /// The hub XNotch holds a key for, whatever the tools send their requests to. Antigravity has no tool
+    /// on this Mac to follow: its logins only ever live on the hub.
+    func connectedHub() -> CLIProxyHub? {
+        savedHub()?.hub
+    }
+
     /// What the tool goes through, when XNotch needs no network to tell.
     func knownRoute(for provider: AIProviderID) -> ProxyRoute? {
         guard routedOrigin(for: provider) != nil else { return .direct }
@@ -382,7 +391,7 @@ struct CLIProxyHubLocator: Sendable {
         switch provider {
         case .claude: raw = environment["ANTHROPIC_BASE_URL"].nonEmpty ?? claudeSettingsEnvironment()["ANTHROPIC_BASE_URL"].nonEmpty
         case .codex: raw = codexHome.routedBaseURL()
-        case .cursor: raw = nil
+        case .cursor, .antigravity: raw = nil
         }
         guard let origin = raw.flatMap(Self.origin), let host = origin.host?.lowercased(),
               !Self.officialHosts.contains(host) else { return nil }

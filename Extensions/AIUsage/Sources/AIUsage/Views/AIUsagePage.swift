@@ -1,7 +1,7 @@
 import SwiftUI
 import XNotchKit
 
-/// The notch page: a tile per provider, just its numbers. Clicking a tile grows it into that
+/// The notch page: a tile per provider, just its numbers, packed the way the user arranged them in Settings. Clicking a tile grows it into that
 /// provider's details, in place; its back button shrinks it again.
 struct AIUsagePage: View {
     static let gap: CGFloat = 8
@@ -54,13 +54,21 @@ struct AIUsagePage: View {
                                     namespace: namespace, actions: actions(for: selected))
                         .transition(.opacity)
                 } else {
-                    HStack(spacing: Self.gap) {
-                        ForEach(providers) { id in
-                            ProviderTile(provider: id, state: store.state(for: id), showsRemaining: store.settings.showsRemaining,
+                    let grid = store.grid
+                    let frames = grid.frames(width: size.width - 8, height: ProviderTile.height, gap: Self.gap)
+                    ZStack(alignment: .topLeading) {
+                        ForEach(grid.placements) { tile in
+                            let frame = frames[tile.id] ?? .zero
+                            ProviderTile(provider: tile.id, state: store.state(for: tile.id), size: tile.size,
+                                         showsRemaining: store.settings.showsRemaining,
                                          showsTodayPace: store.settings.showsTodayPace, now: now, namespace: namespace,
-                                         actions: actions(for: id))
+                                         actions: actions(for: tile.id))
+                                .frame(width: frame.width, height: frame.height)
+                                .offset(x: frame.minX, y: frame.minY)
                         }
                     }
+                    .frame(width: size.width - 8, height: ProviderTile.height, alignment: .topLeading)
+                    .animation(KitMotion.content, value: grid)
                     .transition(.opacity)
                 }
             }
