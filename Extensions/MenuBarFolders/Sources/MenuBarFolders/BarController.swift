@@ -192,14 +192,15 @@ final class BarController: NSObject {
     private func autosaveName(for folder: BarFolder) -> String { "MenuBarFolders.\(folder.id.uuidString)" }
 
     private func window(for folder: UUID) -> CGWindowID? {
-        folderItems[folder]?.button?.window.map { CGWindowID($0.windowNumber) }
+        folderItems[folder]?.button?.window.flatMap(WindowServer.id(of:))
     }
 
     /// Folder icons on the bar, in global display coordinates.
     var folderFrames: [(id: UUID, frame: CGRect)] {
         folderItems.compactMap { id, item in
             guard let window = item.button?.window,
-                  let bounds = WindowServer.bounds(of: CGWindowID(window.windowNumber)), bounds.minX > 0 else { return nil }
+                  let windowID = WindowServer.id(of: window),
+                  let bounds = WindowServer.bounds(of: windowID), bounds.minX > 0 else { return nil }
             return (id, bounds)
         }
     }
@@ -227,9 +228,9 @@ final class BarController: NSObject {
     /// windows), so they must never end up behind the divider either, where
     /// nothing could bring them back.
     private func keptOwnIcons() -> [BarItem] {
-        var mine = Set(folderItems.values.compactMap { $0.button?.window.map { CGWindowID($0.windowNumber) } })
+        var mine = Set(folderItems.values.compactMap { $0.button?.window.flatMap(WindowServer.id(of:)) })
         for item in [divider, stagingDivider].compactMap({ $0 }) {
-            if let window = item.button?.window { mine.insert(CGWindowID(window.windowNumber)) }
+            if let id = item.button?.window.flatMap(WindowServer.id(of:)) { mine.insert(id) }
         }
         // A divider on its way out is still 10,000 pt long for a moment.
         return BarItem.ownWindows().filter { !mine.contains($0.windowID) && $0.bounds.width < Self.collapsedLength / 2 }
@@ -260,7 +261,7 @@ final class BarController: NSObject {
         // Until then its window is parked off the bar, and a drag would lift
         // it without ever dropping it in.
         _ = await waitForPlacement(of: fresh)
-        guard let window = fresh.button?.window, let item = BarItem.own(CGWindowID(window.windowNumber)) else {
+        guard let id = fresh.button?.window.flatMap(WindowServer.id(of:)), let item = BarItem.own(id) else {
             NSStatusBar.system.removeStatusItem(fresh)
             return nil
         }
@@ -297,7 +298,7 @@ final class BarController: NSObject {
         let start = ContinuousClock.now
         while ContinuousClock.now - start < .milliseconds(1500) {
             try? await Task.sleep(for: .milliseconds(30))
-            if let window = item.button?.window, let bounds = WindowServer.bounds(of: CGWindowID(window.windowNumber)),
+            if let id = item.button?.window.flatMap(WindowServer.id(of:)), let bounds = WindowServer.bounds(of: id),
                bounds.width > 0, bounds.minX > 0, Self.isOnBarRow(bounds) {
                 return true
             }
@@ -566,7 +567,7 @@ final class BarController: NSObject {
     /// Nil when there's no divider on the bar, including one macOS dropped
     /// from it: then it hides nothing.
     private var dividerBounds: CGRect? {
-        guard let bounds = divider?.button?.window.flatMap({ WindowServer.bounds(of: CGWindowID($0.windowNumber)) }),
+        guard let bounds = divider?.button?.window.flatMap(WindowServer.id(of:)).flatMap(WindowServer.bounds(of:)),
               Self.isOnBarRow(bounds) else { return nil }
         return bounds
     }

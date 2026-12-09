@@ -35,6 +35,14 @@ enum WindowServer {
         return Array(list.prefix(Int(count)))
     }
 
+    /// A window's server ID, or nil while it has none: `windowNumber` is 0 or
+    /// negative until the window is on screen, for example a status item macOS
+    /// isn't showing in the bar.
+    static func id(of window: NSWindow) -> CGWindowID? {
+        let number = window.windowNumber
+        return number > 0 ? CGWindowID(exactly: number) : nil
+    }
+
     /// Bounds in global display coordinates (top-left origin), also for
     /// windows parked off screen.
     static func bounds(of window: CGWindowID) -> CGRect? {
