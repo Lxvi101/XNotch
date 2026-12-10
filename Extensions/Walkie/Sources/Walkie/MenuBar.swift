@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 import XNotchKit
 
@@ -24,7 +23,7 @@ final class MenuBarController {
     let geometry = PanelGeometry()
     /// Files dropped on your own face: they go to your tray.
     var onDropToSelf: (([URL]) -> Void)?
-    private var cancellables: Set<AnyCancellable> = []
+    private var watches: [any Watching] = []
     private var outsideClick: Any?
     private var keys: Any?
     private var dropTracking: Timer?
@@ -58,19 +57,29 @@ final class MenuBarController {
         panel.contentView = panelHost
         content.rootView = AnyView(PanelRoot(store: store, model: model, ui: ui, composer: composer, controller: self))
 
-        store.$contacts.receive(on: RunLoop.main).sink { [weak self] _ in self?.layoutStrip() }.store(in: &cancellables)
-        ui.$panel.receive(on: RunLoop.main).sink { [weak self] _ in self?.syncPanel() }.store(in: &cancellables)
-        model.$dropTarget.receive(on: RunLoop.main).sink { [weak self] _ in self?.syncPanel() }.store(in: &cancellables)
-        model.$hovered.receive(on: RunLoop.main).sink { [weak self] _ in self?.syncPanel() }.store(in: &cancellables)
-        ui.$notice.receive(on: RunLoop.main).sink { [weak self] _ in self?.syncPanel() }.store(in: &cancellables)
         layoutStrip()
+        // The strip's width follows how many faces it has; the panel follows what's open, hovered or dropped on.
+        watches = [
+            Watch({ [weak store] in store?.menuBarPeople.count ?? 0 }) { [weak self] _ in self?.layoutStrip() },
+            Watch({ [weak ui, weak model] in
+                PanelState(panel: ui?.panel, notice: ui?.notice, dropTarget: model?.dropTarget, hovered: model?.hovered)
+            }) { [weak self] _ in self?.syncPanel() }
+        ]
+    }
+
+    private struct PanelState: Equatable {
+        let panel: WalkieUI.Panel?
+        let notice: String?
+        let dropTarget: String?
+        let hovered: String?
     }
 
     func remove() {
         if store.recorder.isRecording { store.recorder.cancel() }
         hidePanelNow()
         NSStatusBar.system.removeStatusItem(statusItem)
-        cancellables.removeAll()
+        for watch in watches { watch.cancel() }
+        watches.removeAll()
     }
 
 
@@ -84,7 +93,7 @@ final class MenuBarController {
         removeFile: { [weak self] url in self?.composer.files.removeAll { $0 == url } },
         playTake: { [weak self] in
             guard let self, let take = self.composer.take else { return }
-            self.store.player.toggle("composer-take", url: take.url)
+            self.store.player.toggle("composer-take", url: take.url, box: nil)
         }
     )
 
@@ -508,10 +517,10 @@ final class MenuBarController {
 
 /// Holds the panel's SwiftUI tree and refreshes the anchor when the panel moves.
 private struct PanelRoot: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var model: MenuBarModel
-    @ObservedObject var ui: WalkieUI
-    @ObservedObject var composer: ComposerState
+    let store: WalkieStore
+    let model: MenuBarModel
+    let ui: WalkieUI
+    let composer: ComposerState
     let controller: MenuBarController
 
     var body: some View {

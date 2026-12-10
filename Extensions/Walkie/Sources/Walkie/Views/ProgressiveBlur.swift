@@ -124,9 +124,18 @@ final class ProgressiveBlurView: NSView {
         didSet { if style != oldValue { rebuild() } }
     }
 
+    /// The backdrop layers, made once per style. A resize (every frame while the
+    /// panel's height animates) only moves them and redraws their maps: a new
+    /// backdrop layer makes the window server set up a fresh capture of the desktop.
     private var blurLayers: [CALayer] = []
+    /// The blur filter's layer in the variable renderer, the rings in the stepped
+    /// one, and the colour grading layer, each with the map it's masked by.
+    private var variableLayer: CALayer?
+    private var ringLayers: [CALayer] = []
+    private var gradeLayer: CALayer?
     private let tintLayer = CALayer()
     private var builtSize: CGSize = .zero
+    private var renderer: Renderer?
     private var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     private var observer: NSObjectProtocol?
 
@@ -155,7 +164,7 @@ final class ProgressiveBlurView: NSView {
 
     override func layout() {
         super.layout()
-        if bounds.size != builtSize { rebuild() }
+        if bounds.size != builtSize { resize() }
     }
 
     override func viewDidChangeBackingProperties() {
@@ -165,55 +174,42 @@ final class ProgressiveBlurView: NSView {
 
     // MARK: Building
 
+    /// Makes the layers for the current style, then sizes them.
     private func rebuild() {
         guard let host = layer else { return }
-        let size = bounds.size
-        builtSize = size
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        guard size.width >= 1, size.height >= 1 else {
-            blurLayers.forEach { $0.removeFromSuperlayer() }
-            blurLayers = []
-            return
-        }
-        let map = BlurMap(size: size, feather: style.feather, falloff: style.falloff)
-        let maskImage = map.image()
-        let renderer: Renderer? = reduceTransparency ? nil : Self.renderer
-
-        // Blur layers are rebuilt whole: they're few and cheap, and a resize
-        // needs new maps anyway. The faded renderer's blur is drawn by
-        // `ProgressiveBlur` in SwiftUI; only the tint is drawn here.
         blurLayers.forEach { $0.removeFromSuperlayer() }
         blurLayers = []
+        variableLayer = nil
+        ringLayers = []
+        gradeLayer = nil
+        let renderer: Renderer? = reduceTransparency ? nil : Self.renderer
+        self.renderer = renderer
+
+        // The faded renderer's blur is drawn by `ProgressiveBlur` in SwiftUI;
+        // only the tint is drawn here.
         switch renderer {
         case .variable:
             let backdrop = Backdrop.make()
-            backdrop.frame = bounds
-            backdrop.filters = [CAFilterBox.make("variableBlur", [
-                "inputRadius": style.radius,
-                "inputMaskImage": maskImage,
-                "inputNormalizeEdges": true
-            ])].compactMap { $0 }
+            variableLayer = backdrop
             blurLayers = [backdrop]
         case .stepped:
             // One shared capture of the desktop for every ring, so each blurs the
             // raw backdrop rather than the ring beneath it.
             let group = "walkie.progressive-blur.\(ObjectIdentifier(self).hashValue)"
-            blurLayers = (1...Self.steps).map { step in
+            ringLayers = (1...Self.steps).map { step in
                 let backdrop = Backdrop.make(group: group)
-                backdrop.frame = bounds
                 backdrop.filters = [CAFilterBox.make("gaussianBlur", [
                     "inputRadius": style.radius * CGFloat(step) / CGFloat(Self.steps),
                     "inputNormalizeEdges": true
                 ])].compactMap { $0 }
-                let mask = CALayer()
-                mask.frame = bounds
-                mask.contents = map.image(band: step, of: Self.steps)
-                backdrop.mask = mask
+                backdrop.mask = CALayer()
                 return backdrop
             }
+            blurLayers = ringLayers
         case .faded, nil:
             break
         }
@@ -228,12 +224,9 @@ final class ProgressiveBlurView: NSView {
             ].compactMap { $0 }
             if !gradeFilters.isEmpty {
                 let grade = Backdrop.make()
-                grade.frame = bounds
                 grade.filters = gradeFilters
-                let gradeMask = CALayer()
-                gradeMask.frame = bounds
-                gradeMask.contents = maskImage
-                grade.mask = gradeMask
+                grade.mask = CALayer()
+                gradeLayer = grade
                 blurLayers.append(grade)
             }
         }
@@ -246,16 +239,58 @@ final class ProgressiveBlurView: NSView {
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             tint = dark ? NSColor(white: 0.08, alpha: 0.9) : NSColor(white: 0.94, alpha: 0.9)
         }
-        tintLayer.frame = bounds
         tintLayer.backgroundColor = tint.cgColor
-        let tintMask = (tintLayer.mask ?? CALayer())
-        tintMask.frame = tintLayer.bounds
-        tintMask.contents = maskImage
-        tintLayer.mask = tintMask
+        if tintLayer.mask == nil { tintLayer.mask = CALayer() }
         tintLayer.isHidden = tint.alphaComponent == 0
         // Last, so it stays over the rebuilt blur layers.
         tintLayer.removeFromSuperlayer()
         host.addSublayer(tintLayer)
+
+        builtSize = .zero
+        resize()
+    }
+
+    /// Fits the layers and their maps to the view's size, keeping the layers.
+    private func resize() {
+        let size = bounds.size
+        builtSize = size
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let empty = size.width < 1 || size.height < 1
+        blurLayers.forEach { $0.isHidden = empty }
+        guard !empty else {
+            tintLayer.isHidden = true
+            return
+        }
+        let map = BlurMap(size: size, feather: style.feather, falloff: style.falloff)
+        let strengths = map.strengths()
+        let maskImage = map.image(strengths)
+
+        if let variableLayer {
+            variableLayer.frame = bounds
+            variableLayer.filters = [CAFilterBox.make("variableBlur", [
+                "inputRadius": style.radius,
+                "inputMaskImage": maskImage,
+                "inputNormalizeEdges": true
+            ])].compactMap { $0 }
+        }
+        for (index, ring) in ringLayers.enumerated() {
+            ring.frame = bounds
+            ring.mask?.frame = bounds
+            ring.mask?.contents = map.image(strengths, band: index + 1, of: Self.steps)
+        }
+        if let gradeLayer {
+            gradeLayer.frame = bounds
+            gradeLayer.mask?.frame = bounds
+            gradeLayer.mask?.contents = maskImage
+        }
+        tintLayer.frame = bounds
+        tintLayer.mask?.frame = tintLayer.bounds
+        tintLayer.mask?.contents = maskImage
+        let tint = tintLayer.backgroundColor.flatMap { NSColor(cgColor: $0) }
+        tintLayer.isHidden = (tint?.alphaComponent ?? 0) == 0
     }
 }
 
@@ -289,30 +324,65 @@ struct BlurMap {
         return pow(1 - t * t, falloff)
     }
 
+    /// Every pixel's strength, row 0 at the top. Worked out from each column's
+    /// and each row's distance into the feather, so only pixels in the feather
+    /// cost a `pow`; the core is all 1.
+    func strengths() -> Strengths {
+        let width = max(2, Int((size.width / Self.pointsPerPixel).rounded(.up)) + 1)
+        let height = max(2, Int((size.height / Self.pointsPerPixel).rounded(.up)) + 1)
+        func across(_ position: CGFloat, _ length: CGFloat, _ near: CGFloat, _ far: CGFloat) -> CGFloat {
+            if position < near { return (near - position) / max(near, 0.001) }
+            if position > length - far { return (position - (length - far)) / max(far, 0.001) }
+            return 0
+        }
+        let dx2 = (0..<width).map { column -> CGFloat in
+            let d = across(CGFloat(column) / CGFloat(width - 1) * size.width, size.width, feather.left, feather.right)
+            return d * d
+        }
+        let dy2 = (0..<height).map { row -> CGFloat in
+            let d = across(CGFloat(row) / CGFloat(height - 1) * size.height, size.height, feather.top, feather.bottom)
+            return d * d
+        }
+        var values = [CGFloat](repeating: 1, count: width * height)
+        for row in 0..<height {
+            let dy = dy2[row]
+            for column in 0..<width {
+                let t2 = dx2[column] + dy
+                guard t2 > 0 else { continue }
+                values[row * width + column] = t2 >= 1 ? 0 : pow(1 - t2, falloff)
+            }
+        }
+        return Strengths(width: width, height: height, values: values)
+    }
+
+    struct Strengths {
+        let width: Int
+        let height: Int
+        let values: [CGFloat]
+    }
+
     /// The map as an image, row 0 at the top. White with the strength as alpha,
     /// premultiplied, so it reads the same whether a filter looks at alpha or
     /// at brightness. With `band`, the share of that stepped ring instead: 0
     /// below its step, rising to 1 across it.
     func image(band: Int? = nil, of steps: Int = 1) -> CGImage {
-        let width = max(2, Int((size.width / Self.pointsPerPixel).rounded(.up)) + 1)
-        let height = max(2, Int((size.height / Self.pointsPerPixel).rounded(.up)) + 1)
+        image(strengths(), band: band, of: steps)
+    }
+
+    func image(_ strengths: Strengths, band: Int? = nil, of steps: Int = 1) -> CGImage {
+        let width = strengths.width, height = strengths.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        for row in 0..<height {
-            let y = CGFloat(row) / CGFloat(height - 1) * size.height
-            for column in 0..<width {
-                let x = CGFloat(column) / CGFloat(width - 1) * size.width
-                var value = strength(x: x, y: y)
-                if let band {
-                    let t = min(1, max(0, value * CGFloat(steps) - CGFloat(band - 1)))
-                    value = t * t * (3 - 2 * t)
-                }
-                let byte = UInt8((value * 255).rounded())
-                let index = (row * width + column) * 4
-                pixels[index] = byte
-                pixels[index + 1] = byte
-                pixels[index + 2] = byte
-                pixels[index + 3] = byte
+        for index in 0..<(width * height) {
+            var value = strengths.values[index]
+            if let band {
+                let t = min(1, max(0, value * CGFloat(steps) - CGFloat(band - 1)))
+                value = t * t * (3 - 2 * t)
             }
+            let byte = UInt8((value * 255).rounded())
+            pixels[index * 4] = byte
+            pixels[index * 4 + 1] = byte
+            pixels[index * 4 + 2] = byte
+            pixels[index * 4 + 3] = byte
         }
         let provider = CGDataProvider(data: Data(pixels) as CFData)!
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
@@ -348,7 +418,7 @@ private enum Backdrop {
 }
 
 /// `CAFilter`, the filter class `CALayer.filters` takes on macOS.
-private enum CAFilterBox {
+enum CAFilterBox {
     private static let filterClass = NSClassFromString("CAFilter") as? NSObject.Type
 
     private static let types: Set<String> = {

@@ -154,6 +154,18 @@ Right-clicking anywhere else in the notch shows XNotch's own menu (Settings, Qui
 
 - **Pop-up menus:** `notchMenu` opens the same kind of menu on any click, under the view, like a pop-up button (API 1.3.0). Cloud Links uses it for the link's lifetime.
 
+## Staying light
+
+What made Walkie slow, and what fixed it (100–200× less work while a note plays in an open conversation):
+
+- **Every drawn piece is an NSView.** SwiftUI on macOS gives nearly each element its own view: a plain `Text` is one, `textSelection`, `notchContextMenu` or a plain `Button` are three. AppKit visits all of them on every frame. A 400-message chat built at once was 3,400 views. Build long lists lazily (`LazyVStack`); Walkie keeps only the newest dozen or so rows eager, so the bottom anchor stays exact.
+- **Observe narrowly.** Use `@Observable` and have each view read only what it shows. A value that changes many times a second (playback progress, voice levels) belongs to the one small view that draws it, never to a parent, and a long list's rows should be `Equatable` so a change elsewhere skips them.
+- **SwiftUI animations run in your process, every display frame.** A `repeatForever` ripple or an `.animation` retriggered 30 times a second redraws its surroundings at 120 Hz for as long as it runs. Loops and decorations that follow a fast value are cheaper as Core Animation layers in a small `NSViewRepresentable`, which the window server moves for you (Walkie's `LayerAnimations.swift`).
+- **`contentTransition(.interpolate)` on changing text is drawn on the CPU** for every frame of the morph. Fine once in a while, costly on text that changes several times a second.
+- **Keep disk off the main thread.** Encode and write in the background, folding repeated saves of one file into one write; write synchronously only what must be on disk before you go on.
+
+To measure, host your real views in an offscreen window from a small command-line package, drive the state at its real rate, and compare `proc_pid_rusage` instructions against a `git worktree` of the old code. Count the hosting view's subviews first.
+
 ## Versioning
 
 - `XNotchKit.abi` changes on any binary-incompatible change. An extension built for another ABI is listed in Settings with the reason and isn't loaded.

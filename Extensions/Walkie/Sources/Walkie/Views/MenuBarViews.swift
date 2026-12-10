@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import XNotchKit
@@ -8,45 +9,49 @@ import XNotchKit
 /// What the menu bar faces are doing. The status item feeds it pointer and
 /// drag state; the views draw from it.
 @MainActor
-final class MenuBarModel: ObservableObject {
+@Observable
+final class MenuBarModel {
     /// The pointer is over the strip: the stacked faces fan out.
-    @Published var hovering = false
+    var hovering = false
     /// The face under the pointer: it gets the name pill.
-    @Published var hovered: String?
+    var hovered: String?
     /// The face a file is being dragged onto.
-    @Published var dropTarget: String?
-    /// The pointer during a file drag, in the drop view's coordinates.
-    @Published var dropPoint: CGPoint?
+    var dropTarget: String?
+    /// The pointer during a file drag, in the drop view's coordinates. Changes
+    /// 60 times a second during a drag; only the drop panel reads it.
+    var dropPoint: CGPoint?
     /// Files just went to this face.
-    @Published var dropped: String?
+    var dropped: String?
     /// The drag left: the drop panel is playing its way out.
-    @Published var dropLeaving = false
+    var dropLeaving = false
     /// Incoming messages already shown; newer ones arrive blurred and tinted, then come into focus.
-    @Published var revealed: Set<String> = []
+    var revealed: Set<String> = []
 }
 
 /// Where things sit across the panel window, from the controller.
 @MainActor
-final class PanelGeometry: ObservableObject {
+@Observable
+final class PanelGeometry {
     /// The open or hovered face, across the panel (0…1).
-    @Published var anchorX: CGFloat = 0.5
+    var anchorX: CGFloat = 0.5
     /// Every face's centre, in panel points: the drop panel glides between them.
-    @Published var faceX: [String: CGFloat] = [:]
+    var faceX: [String: CGFloat] = [:]
 }
 
 /// The composer of the open conversation: what you're writing, the files
 /// waiting to go, and a voice note being recorded or reviewed.
 @MainActor
-final class ComposerState: ObservableObject {
+@Observable
+final class ComposerState {
     enum Phase: Equatable { case idle, recording, review }
 
-    @Published var text = ""
-    @Published var files: [URL] = []
-    @Published var phase: Phase = .idle
-    @Published var take: VoiceRecorder.Take?
+    var text = ""
+    var files: [URL] = []
+    var phase: Phase = .idle
+    var take: VoiceRecorder.Take?
     /// Started by holding a face: letting go sends it straight away.
-    var holdToTalk = false
-    private(set) var box: String?
+    @ObservationIgnored var holdToTalk = false
+    @ObservationIgnored private(set) var box: String?
 
     var canSend: Bool {
         phase == .review || !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -163,10 +168,10 @@ enum MenuBarMotion {
 
 /// The faces in the menu bar: evenly spaced, the open one ringed.
 struct MenuBarFaces: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var model: MenuBarModel
-    @ObservedObject var ui: WalkieUI
-    @ObservedObject var player: VoicePlayer
+    let store: WalkieStore
+    let model: MenuBarModel
+    let ui: WalkieUI
+    let player: VoicePlayer
     let barHeight: CGFloat
 
     private var people: [Contact] { store.stripPeople }
@@ -206,15 +211,10 @@ private struct MenuBarFace: View {
     let isOpen: Bool
     /// A file hovers this face: a white ring.
     let isTarget: Bool
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var ui: WalkieUI
-    @ObservedObject var player: VoicePlayer
+    let store: WalkieStore
+    let ui: WalkieUI
+    let player: VoicePlayer
     let dropped: Bool
-
-    private var playing: Double? {
-        guard let id = player.playing, store.chats[contact.box]?.contains(where: { $0.id == id }) == true else { return nil }
-        return player.progress
-    }
 
     var body: some View {
         ZStack {
@@ -235,8 +235,8 @@ private struct MenuBarFace: View {
             Circle().strokeBorder(.white, lineWidth: 2).padding(-2.5)
                 .opacity(isTarget ? 1 : 0)
                 .scaleEffect(isTarget ? 1 : 1.22)
-            if let playing {
-                PlaybackRing(progress: playing).padding(-2)
+            if player.playingBox == contact.box {
+                PlaybackRing(player: player).padding(-2)
             }
         }
         .frame(width: size, height: size)
@@ -258,28 +258,10 @@ private struct MenuBarFace: View {
     }
 }
 
-/// Around a face that hears you live: tightens in as you start, breathes
-/// while you talk, and lets go when you stop.
-struct LiveRing: View {
-    static let color = Color(red: 1.0, green: 0.42, blue: 0.24)
-    let active: Bool
-    @State private var breathing = false
-
-    var body: some View {
-        Circle().strokeBorder(Self.color, lineWidth: 2).padding(-2.5)
-            .scaleEffect(active ? (breathing ? 1.08 : 1) : 1.25)
-            .opacity(active ? 1 : 0)
-            .animation(.smooth(duration: 0.3), value: active)
-            .animation(active ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true) : .smooth(duration: 0.3),
-                       value: breathing)
-            .onChange(of: active, initial: true) { _, on in breathing = on }
-    }
-}
-
 /// "Mira · 1d ago", or "Mira" and a green dot while they're online.
 struct NamePill: View {
     let contact: Contact
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
 
     var body: some View {
         HStack(spacing: 5) {
@@ -394,12 +376,12 @@ struct PanelGlass<S: InsettableShape>: View {
 /// Everything under the menu bar: the name pill on hover, the floating
 /// conversation once a face is open, the drop field while a file hovers a face.
 struct MenuBarPanelView: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var model: MenuBarModel
-    @ObservedObject var ui: WalkieUI
-    @ObservedObject var composer: ComposerState
+    let store: WalkieStore
+    let model: MenuBarModel
+    let ui: WalkieUI
+    let composer: ComposerState
     let actions: ComposerActions
-    @ObservedObject var geometry: PanelGeometry
+    let geometry: PanelGeometry
 
     var body: some View {
         GeometryReader { proxy in
@@ -410,8 +392,7 @@ struct MenuBarPanelView: View {
                     let size = DropPanel.size
                     let x = min(max(geometry.faceX[box] ?? faceX, size.width / 2 + 8), proxy.size.width - size.width / 2 - 8)
                     let origin = CGPoint(x: x - size.width / 2, y: 0)
-                    DropPanel(contact: contact, point: model.dropPoint.map { CGPoint(x: $0.x - origin.x, y: $0.y) },
-                              leaving: model.dropLeaving)
+                    DropPanel(contact: contact, model: model, origin: origin, leaving: model.dropLeaving)
                         .position(x: x, y: size.height / 2)
                         .animation(MenuBarMotion.glide, value: box)
                         .id("drop")
@@ -452,9 +433,9 @@ struct MenuBarPanelView: View {
 
 /// The last few messages as glass bubbles over the desktop, and the composer.
 struct FloatingConversation: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var model: MenuBarModel
-    @ObservedObject var composer: ComposerState
+    let store: WalkieStore
+    let model: MenuBarModel
+    let composer: ComposerState
     let contact: Contact
     let actions: ComposerActions
 
@@ -497,18 +478,16 @@ struct FloatingConversation: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 0) {
                         VStack(spacing: Self.spacing) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                let age = items.count - 1 - index
-                                FloatingBubble(item: item, store: store, contact: contact,
-                                               fresh: !item.fromMe && !model.revealed.contains(item.id))
-                                    .modifier(PopIn(pops: openedWith.map { !$0.contains(item.id) } ?? false, fromTrailing: item.fromMe))
-                                    .opacity(age >= 3 ? 0.7 : age == 2 ? 0.88 : 1)
-                                    .frame(maxWidth: .infinity, alignment: item.fromMe ? .trailing : .leading)
-                                    .background(GeometryReader { row in
-                                        Color.clear.preference(key: RowHeightsKey.self, value: [item.id: row.size.height])
-                                    })
-                                    .id(item.id)
-                                    .transition(.opacity)
+                            // Older bubbles are built only once they're scrolled to;
+                            // the newest always are, for exact heights at the bottom.
+                            let split = EagerRows.split(items.count, newest: 12)
+                            LazyVStack(spacing: Self.spacing) {
+                                ForEach(Array(items[..<split].enumerated()), id: \.element.id) { index, item in
+                                    bubble(item, age: items.count - 1 - index)
+                                }
+                            }
+                            ForEach(Array(items[split...].enumerated()), id: \.element.id) { offset, item in
+                                bubble(item, age: items.count - 1 - (split + offset))
                             }
                         }
                         .padding(Self.shadowRoom)
@@ -561,6 +540,26 @@ struct FloatingConversation: View {
         }
     }
 
+    private func bubble(_ item: ChatItem, age: Int) -> some View {
+        // Equatable: a bubble redraws only when its own message does.
+        FloatingBubble(item: item, store: store, contact: contact,
+                       fresh: !item.fromMe && !model.revealed.contains(item.id))
+            .equatable()
+            .modifier(PopIn(pops: openedWith.map { !$0.contains(item.id) } ?? false, fromTrailing: item.fromMe))
+            .opacity(age >= 3 ? 0.7 : age == 2 ? 0.88 : 1)
+            .frame(maxWidth: .infinity, alignment: item.fromMe ? .trailing : .leading)
+            .background {
+                // Only the newest few size the view (`viewport`): only they report their height.
+                if age <= Self.shown {
+                    GeometryReader { row in
+                        Color.clear.preference(key: RowHeightsKey.self, value: [item.id: row.size.height])
+                    }
+                }
+            }
+            .id(item.id)
+            .transition(.opacity)
+    }
+
     /// Row heights from the latest layout. The view grows to fit the newest
     /// messages and glides to the bottom in one animation, so the list makes
     /// room and slides up as one body while the new bubble pops in.
@@ -598,12 +597,16 @@ private struct RowHeightsKey: PreferenceKey {
     }
 }
 
-private struct FloatingBubble: View {
+private struct FloatingBubble: View, Equatable {
     let item: ChatItem
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
     let contact: Contact
     /// Not yet seen: blurred and tinted.
     let fresh: Bool
+
+    nonisolated static func == (a: FloatingBubble, b: FloatingBubble) -> Bool {
+        a.item == b.item && a.fresh == b.fresh && a.contact.box == b.contact.box
+    }
 
     var body: some View {
         content
@@ -626,7 +629,7 @@ private struct FloatingBubble: View {
                 .background { PanelGlass(shape: BubbleShape(), tone: item.fromMe ? .dark : .light) }
                 .frame(maxWidth: 300, alignment: item.fromMe ? .trailing : .leading)
         case .voice:
-            VoiceBubble(item: item, store: store, player: store.player)
+            VoiceBubble(item: item, store: store, player: store.player, box: contact.box)
         case .files:
             let urls = (item.files ?? []).map { store.mediaURL($0.path) }
             Group {
@@ -665,25 +668,40 @@ private struct FloatingBubble: View {
 
 private struct VoiceBubble: View {
     let item: ChatItem
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var player: VoicePlayer
+    let store: WalkieStore
+    let player: VoicePlayer
+    let box: String
 
     var body: some View {
         let playing = player.playing == item.id
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Button {
-                    if let audio = item.audio { player.toggle(item.id, url: store.mediaURL(audio)) }
+                    if let audio = item.audio { player.toggle(item.id, url: store.mediaURL(audio), box: box) }
                 } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
                         .font(.system(size: 10, weight: .bold))
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
-                Text(Durations.clock(playing ? (item.duration ?? 0) * player.progress : item.duration ?? 0))
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                NoteWaveform(levels: item.levels ?? [], progress: playing ? player.progress : 0, bars: 26, tint: .white)
-                    .frame(width: 96, height: 14)
+                // Only while it plays does the bubble follow the player, and then
+                // only its clock and waveform.
+                Group {
+                    if playing {
+                        PlayingClock(player: player, duration: item.duration ?? 0)
+                    } else {
+                        Text(Durations.clock(item.duration ?? 0))
+                    }
+                }
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                Group {
+                    if playing {
+                        PlayingWaveform(player: player, levels: item.levels ?? [], bars: 26, tint: .white)
+                    } else {
+                        NoteWaveform(levels: item.levels ?? [], progress: 0, bars: 26, tint: .white)
+                    }
+                }
+                .frame(width: 96, height: 14)
             }
             if !item.displayText.isEmpty {
                 Text(item.displayText)
@@ -741,10 +759,10 @@ struct Thumbnail: View {
 /// The glass pill under the bubbles. It writes, records and reviews, and
 /// morphs between them in place.
 struct Composer: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var composer: ComposerState
-    @ObservedObject var recorder: VoiceRecorder
-    @ObservedObject var player: VoicePlayer
+    let store: WalkieStore
+    @Bindable var composer: ComposerState
+    let recorder: VoiceRecorder
+    let player: VoicePlayer
     let contact: Contact
     let actions: ComposerActions
     @FocusState private var focused: Bool
@@ -815,36 +833,10 @@ struct Composer: View {
         (Locale.current.language.languageCode?.identifier ?? "en").prefix(2).capitalized
     }
 
+    /// Its own view, reading the recorder for itself: the composer around it
+    /// doesn't redraw with every level and word.
     private var recording: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 3) {
-                    Image(systemName: "text.bubble").font(.system(size: 10, weight: .semibold))
-                    Text(language).font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(.white.opacity(0.8))
-                .help("Written down on this Mac as you speak")
-                LiveWaveform(levels: recorder.levels).frame(height: 22)
-            }
-            Text(recorder.transcript.isEmpty ? " " : recorder.transcript)
-                .font(.system(size: 13.5))
-                .foregroundStyle(.white)
-                .lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentTransition(.interpolate)
-                .animation(MenuBarMotion.crossfade, value: recorder.transcript)
-            HStack(spacing: 6) {
-                Circle().fill(Color(red: 1, green: 0.62, blue: 0.2)).frame(width: 7, height: 7)
-                    .opacity(Int(recorder.elapsed * 2).isMultiple(of: 2) ? 1 : 0.4)
-                Text("Recording").font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white.opacity(0.75))
-                Text(Durations.clock(recorder.elapsed))
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.45))
-                    .contentTransition(.numericText())
-                Spacer()
-                SendButton(title: "Stop", active: false, action: actions.stop)
-            }
-        }
+        ComposerRecording(recorder: recorder, language: language, stop: actions.stop)
     }
 
     // Reviewing
@@ -853,8 +845,14 @@ struct Composer: View {
         let playing = player.playing == "composer-take"
         let take = composer.take
         return VStack(alignment: .leading, spacing: 8) {
-            NoteWaveform(levels: take?.levels ?? [], progress: playing ? player.progress : 0, bars: 54, tint: .white)
-                .frame(height: 20)
+            Group {
+                if playing {
+                    PlayingWaveform(player: player, levels: take?.levels ?? [], bars: 54, tint: .white)
+                } else {
+                    NoteWaveform(levels: take?.levels ?? [], progress: 0, bars: 54, tint: .white)
+                }
+            }
+            .frame(height: 20)
             if let text = take?.transcript, !text.isEmpty {
                 Text(text)
                     .font(.system(size: 13.5))
@@ -875,8 +873,14 @@ struct Composer: View {
                     HStack(spacing: 5) {
                         Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 9, weight: .bold))
                             .contentTransition(.symbolEffect(.replace))
-                        Text(Durations.clock(playing ? (take?.duration ?? 0) * player.progress : take?.duration ?? 0))
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        Group {
+                            if playing {
+                                PlayingClock(player: player, duration: take?.duration ?? 0)
+                            } else {
+                                Text(Durations.clock(take?.duration ?? 0))
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     }
                     .foregroundStyle(.white.opacity(0.85))
                 }
@@ -884,6 +888,52 @@ struct Composer: View {
                 SendButton(title: "Send", active: true, action: actions.send)
             }
         }
+    }
+}
+
+/// The composer while recording: language, waveform, your words, the clock.
+private struct ComposerRecording: View {
+    let recorder: VoiceRecorder
+    let language: String
+    let stop: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                HStack(spacing: 3) {
+                    Image(systemName: "text.bubble").font(.system(size: 10, weight: .semibold))
+                    Text(language).font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(.white.opacity(0.8))
+                .help("Written down on this Mac as you speak")
+                RecorderWaveform(recorder: recorder).frame(height: 22)
+            }
+            ComposerTranscript(recorder: recorder)
+            HStack(spacing: 6) {
+                RecordingDot(color: Color(red: 1, green: 0.62, blue: 0.2), dim: 0.4, fades: false)
+                Text("Recording").font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+                Text(Durations.clock(recorder.elapsed))
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.45))
+                    .contentTransition(.numericText())
+                Spacer()
+                SendButton(title: "Stop", active: false, action: stop)
+            }
+        }
+    }
+}
+
+private struct ComposerTranscript: View {
+    let recorder: VoiceRecorder
+
+    var body: some View {
+        Text(recorder.transcript.isEmpty ? " " : recorder.transcript)
+            .font(.system(size: 13.5))
+            .foregroundStyle(.white)
+            .lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentTransition(.interpolate)
+            .animation(MenuBarMotion.crossfade, value: recorder.transcript)
     }
 }
 
@@ -935,8 +985,10 @@ private struct SendButton: View {
 /// on the way out lets its dots go first, then itself.
 struct DropPanel: View {
     let contact: Contact
-    /// The pointer, in the panel's own coordinates.
-    let point: CGPoint?
+    /// Holds the pointer, read only by the dots: the panel itself doesn't redraw as it moves.
+    let model: MenuBarModel
+    /// The panel's top left in the drop view, to put the pointer in the panel's own coordinates.
+    let origin: CGPoint
     let leaving: Bool
 
     static let size = CGSize(width: 400, height: 160)
@@ -952,7 +1004,8 @@ struct DropPanel: View {
         let shape = RoundedRectangle(cornerRadius: grown ? 36 : 15, style: .continuous)
         ZStack {
             TimelineView(.animation) { timeline in
-                DotField(point: point, time: timeline.date.timeIntervalSinceReferenceDate)
+                DotField(point: model.dropPoint.map { CGPoint(x: $0.x - origin.x, y: $0.y) },
+                         time: timeline.date.timeIntervalSinceReferenceDate)
             }
             .opacity(dots && grown ? 1 : 0)
             Text(contact.box == WalkieStore.selfBox ? "Drop to Me" : "Drop to \(contact.firstName)")

@@ -3,11 +3,17 @@ import CryptoKit
 import Combine
 import Foundation
 import Network
+import Observation
 import os
 
 /// Walkie's state and everything that talks to the server.
+///
+/// Observable property by property: a view redraws only for what it reads, so a
+/// presence tick redraws the green dots, not every message. Bookkeeping that no
+/// view shows is left out of observation.
 @MainActor
-final class WalkieStore: ObservableObject {
+@Observable
+final class WalkieStore {
     enum Status: Equatable {
         case needsServer
         case connecting
@@ -15,82 +21,87 @@ final class WalkieStore: ObservableObject {
         case offline(String)
     }
 
-    @Published private(set) var contacts: [Contact] = []
-    @Published private(set) var chats: [String: [ChatItem]] = [:]
-    @Published private(set) var status: Status = .needsServer
-    @Published private(set) var online: Set<String> = []
+    private(set) var contacts: [Contact] = []
+    private(set) var chats: [String: [ChatItem]] = [:]
+    private(set) var status: Status = .needsServer
+    private(set) var online: Set<String> = []
     /// When each contact last listened, from the server's presence.
-    @Published private(set) var lastSeen: [String: Date] = [:]
+    private(set) var lastSeen: [String: Date] = [:]
     /// Contacts holding our face right now.
-    @Published private(set) var talking: Set<String> = []
-    @Published private(set) var unread: [String: Int] = [:]
-    @Published private(set) var directory: [WalkieClient.Listed] = []
-    @Published var lastError: String?
+    private(set) var talking: Set<String> = []
+    /// The page's badge is the total: the host hears when it changes.
+    private(set) var unread: [String: Int] = [:] {
+        didSet {
+            if unread.values.reduce(0, +) != oldValue.values.reduce(0, +) { onContactsChanged?() }
+        }
+    }
+    private(set) var directory: [WalkieClient.Listed] = []
+    var lastError: String?
 
     // Settings
-    @Published var displayName: String { didSet { defaults.set(displayName, forKey: "name"); scheduleRegister() } }
-    @Published var avatar: Data? { didSet { defaults.set(avatar, forKey: "avatar"); scheduleRegister() } }
-    @Published var server: String { didSet { defaults.set(server, forKey: "server"); scheduleReconnect() } }
-    @Published var token: String { didSet { WalkieKeychain.writeOwnToken(token); scheduleReconnect() } }
-    @Published var listed: Bool { didSet { defaults.set(listed, forKey: "listed"); scheduleRegister() } }
-    @Published var autoPlay: Bool { didSet { defaults.set(autoPlay, forKey: "autoPlay") } }
-    @Published var filesToTray: Bool { didSet { defaults.set(filesToTray, forKey: "filesToTray") } }
-    @Published var transcribe: Bool { didSet { defaults.set(transcribe, forKey: "transcribe") } }
-    @Published var menuBarFaces: Bool { didSet { defaults.set(menuBarFaces, forKey: "menuBarFaces") } }
+    var displayName: String { didSet { defaults.set(displayName, forKey: "name"); scheduleRegister() } }
+    var avatar: Data? { didSet { defaults.set(avatar, forKey: "avatar"); scheduleRegister() } }
+    var server: String { didSet { defaults.set(server, forKey: "server"); scheduleReconnect() } }
+    var token: String { didSet { WalkieKeychain.writeOwnToken(token); scheduleReconnect() } }
+    var listed: Bool { didSet { defaults.set(listed, forKey: "listed"); scheduleRegister() } }
+    var autoPlay: Bool { didSet { defaults.set(autoPlay, forKey: "autoPlay") } }
+    var filesToTray: Bool { didSet { defaults.set(filesToTray, forKey: "filesToTray") } }
+    var transcribe: Bool { didSet { defaults.set(transcribe, forKey: "transcribe") } }
+    var menuBarFaces: Bool { didSet { defaults.set(menuBarFaces, forKey: "menuBarFaces") } }
     /// Held anywhere to talk live to your menu bar; nil turns the keys off.
-    @Published var talkShortcut: TalkShortcut? {
+    var talkShortcut: TalkShortcut? {
         didSet { defaults.set(talkShortcut.flatMap { try? JSONEncoder().encode($0) } ?? Data(), forKey: "talkShortcut") }
     }
     /// Another app holds the talk keys.
-    @Published var talkShortcutTaken = false
+    var talkShortcutTaken = false
     /// Who hears you live right now.
-    @Published private(set) var liveTo: Set<String> = []
+    private(set) var liveTo: Set<String> = []
 
     let player = VoicePlayer()
     let recorder = VoiceRecorder()
     let livePlayer = LivePlayer()
-    private var liveCapture: LiveCapture?
+    @ObservationIgnored private var liveCapture: LiveCapture?
     let disk: WalkieDisk
 
     /// Wired by the extension.
-    var onIncoming: ((Contact, ChatItem) -> Void)?
-    var onTalking: ((Contact, Bool) -> Void)?
-    var onFilesReceived: (([URL]) -> Void)?
-    var onReminder: ((Contact?, ChatItem) -> Void)?
-    var onContactsChanged: (() -> Void)?
+    @ObservationIgnored var onIncoming: ((Contact, ChatItem) -> Void)?
+    @ObservationIgnored var onTalking: ((Contact, Bool) -> Void)?
+    @ObservationIgnored var onFilesReceived: (([URL]) -> Void)?
+    @ObservationIgnored var onReminder: ((Contact?, ChatItem) -> Void)?
+    @ObservationIgnored var onContactsChanged: (() -> Void)?
     /// A Focus is on: nothing plays by itself.
-    var isQuiet: () -> Bool = { false }
+    @ObservationIgnored var isQuiet: () -> Bool = { false }
 
-    private let defaults: UserDefaults
-    private let log: Logger
-    private var identity: WalkieCrypto.Identity
-    private(set) var mailbox: MailboxKeys
-    private var listener: MailboxListener?
-    private var presenceTimer: Timer?
-    private var registerWork: DispatchWorkItem?
-    private var reminderTimers: [String: Timer] = [:]
-    private var talkingExpiry: [String: DispatchWorkItem] = [:]
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let log: Logger
+    @ObservationIgnored private var identity: WalkieCrypto.Identity
+    @ObservationIgnored private(set) var mailbox: MailboxKeys
+    @ObservationIgnored private var listener: MailboxListener?
+    @ObservationIgnored private var presenceTimer: Timer?
+    @ObservationIgnored private var registerWork: DispatchWorkItem?
+    @ObservationIgnored private var reminderTimers: [String: Timer] = [:]
+    @ObservationIgnored private var talkingExpiry: [String: DispatchWorkItem] = [:]
     /// Waiting message ids, oldest first, worked through one at a time so the chat
     /// keeps the order they arrived in.
-    private var inbox: [String] = []
-    private var draining = false
-    private var drainDelay: TimeInterval = 5
-    private var drainAgain = false
-    private var drainWork: DispatchWorkItem?
-    private var saveFailures: [String: Int] = [:]
-    private var skipped: Set<String> = []
+    @ObservationIgnored private var inbox: [String] = []
+    @ObservationIgnored private var draining = false
+    @ObservationIgnored private var drainDelay: TimeInterval = 5
+    @ObservationIgnored private var drainAgain = false
+    @ObservationIgnored private var drainWork: DispatchWorkItem?
+    @ObservationIgnored private var saveFailures: [String: Int] = [:]
+    @ObservationIgnored private var skipped: Set<String> = []
     /// From someone we don't know and who didn't introduce themselves (removed, say):
     /// message id → their box. Left on the server, where it opens once they're added
     /// again, and not fetched again until then.
-    private var kept: [String: String] = [:]
+    @ObservationIgnored private var kept: [String: String] = [:]
     /// Beyond this many, older kept messages are let go, so they can't fill the mailbox.
     private static let keptLimit = 50
     /// Messages already applied ("box:id", newest last), so one that comes again
     /// (a resend whose answer got lost, a delete that failed) isn't applied twice,
     /// even after the chat has dropped it.
-    private var applied: [String] = []
-    private var appliedSet: Set<String> = []
-    private var maxMessage = 32 * 1024 * 1024
+    @ObservationIgnored private var applied: [String] = []
+    @ObservationIgnored private var appliedSet: Set<String> = []
+    @ObservationIgnored private var maxMessage = 32 * 1024 * 1024
 
     convenience init(defaults: UserDefaults, directory: URL, log: Logger) throws {
         let (identity, mailbox) = try Self.loadOrCreateKeys()
@@ -163,7 +174,7 @@ final class WalkieStore: ObservableObject {
 
     /// Sample people instead of a server: for trying the faces and the panel
     /// without contacts. In memory only; nothing is sent, saved or read.
-    private(set) var samples = false
+    @ObservationIgnored private(set) var samples = false
 
     func start() {
         if defaults.bool(forKey: "samplePeople") {
@@ -171,6 +182,12 @@ final class WalkieStore: ObservableObject {
             return
         }
         running = true
+        // What's waiting to be written goes to disk before XNotch quits.
+        if terminateObserver == nil {
+            let disk = disk
+            terminateObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in disk.flush() }
+        }
         // Even with no server yet: our files are only written while we hold it.
         _ = takeMailbox()
         watchNetwork()
@@ -180,7 +197,8 @@ final class WalkieStore: ObservableObject {
 
     /// Between start and stop. Work still on its way after a stop finds this false
     /// and leaves everything (and the server) alone.
-    private var running = false
+    @ObservationIgnored private var running = false
+    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
 
     func stop() {
         running = false
@@ -196,6 +214,8 @@ final class WalkieStore: ObservableObject {
         pathMonitor = nil
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         wakeObserver = nil
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
+        terminateObserver = nil
         listener?.stop()
         listener = nil
         disk.unlockMailbox()
@@ -218,7 +238,7 @@ final class WalkieStore: ObservableObject {
         listener?.stop()
         listener = nil
         // No socket now: nobody to show online until we're back.
-        online.removeAll()
+        if !online.isEmpty { online.removeAll() }
         endLiveUnlessBack()
         guard let client, !effectiveToken.isEmpty else {
             status = .needsServer
@@ -262,15 +282,15 @@ final class WalkieStore: ObservableObject {
     }
 
     /// Bumped by every reconnect, so a slow attempt that was overtaken stays out of the way.
-    private var connection = 0
-    private var retryWork: DispatchWorkItem?
-    private var retryDelay: TimeInterval = 2
-    private var pathMonitor: NWPathMonitor?
-    private var lastPath: (satisfied: Bool, interfaces: [String])?
-    private var wakeObserver: NSObjectProtocol?
-    private var lastCatchUp = Date.distantPast
+    @ObservationIgnored private var connection = 0
+    @ObservationIgnored private var retryWork: DispatchWorkItem?
+    @ObservationIgnored private var retryDelay: TimeInterval = 2
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var lastPath: (satisfied: Bool, interfaces: [String])?
+    @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastCatchUp = Date.distantPast
 
-    private var lostMailbox = false
+    @ObservationIgnored private var lostMailbox = false
 
     /// Our mailbox is on a new server: contacts still post to the old one. Each gets our
     /// card again (it rides along until they write back) and our menu bar news, which
@@ -398,7 +418,7 @@ final class WalkieStore: ObservableObject {
         if let listener { listener.kick() } else { reconnect() }
     }
 
-    private var reconnectWork: DispatchWorkItem?
+    @ObservationIgnored private var reconnectWork: DispatchWorkItem?
 
     /// Settings fields change on every keystroke; connect once typing settles.
     private func scheduleReconnect() {
@@ -430,7 +450,7 @@ final class WalkieStore: ObservableObject {
     }
 
     /// The server the current listener is on.
-    private var listeningOn: String?
+    @ObservationIgnored private var listeningOn: String?
 
     private func listen(_ client: WalkieClient) {
         listeningOn = client.baseURL.absoluteString
@@ -441,10 +461,10 @@ final class WalkieStore: ObservableObject {
             guard let self, let created, self.listener === created else { return }
             switch event {
             case .connected(let up):
-                self.status = up ? .online : (self.status == .online ? .connecting : self.status)
+                self.setStatus(up ? .online : (self.status == .online ? .connecting : self.status))
                 if !up {
                     // Cut off, we can't tell who's around; the next presence answer says again.
-                    self.online.removeAll()
+                    if !self.online.isEmpty { self.online.removeAll() }
                     self.endLiveUnlessBack()
                 }
                 if up {
@@ -464,7 +484,7 @@ final class WalkieStore: ObservableObject {
                     self.retryFailed()
                 }
             case .failed(_, let missing):
-                if self.status == .online { self.status = .connecting }
+                if self.status == .online { self.setStatus(.connecting) }
                 // The mailbox is gone from the server (a new server, a wiped one):
                 // registering again brings it back, after the usual wait so a proxy that
                 // answers 404 to every socket can't make us register over and over.
@@ -491,25 +511,36 @@ final class WalkieStore: ObservableObject {
         for (server, group) in byServer {
             guard let client = WalkieClient(server: server) else { continue }
             Task {
-                guard let answers = try? await client.presence(of: group.map { ($0.box, $0.postToken) }) else {
+                let answers = try? await client.presence(of: group.map { ($0.box, $0.postToken) })
+                // Worked out on copies and set once, only if something changed: every
+                // view showing who's around redraws for each change.
+                var online = self.online, lastSeen = self.lastSeen
+                if let answers {
+                    // Left out of the answer: the server doesn't know them (any more).
+                    let answered = Set(answers.map(\.box))
+                    for contact in group where !answered.contains(contact.box) && self.contact(contact.box)?.server == server {
+                        online.remove(contact.box)
+                    }
+                    // Only about whom we asked this server, and who still lives there.
+                    let asked = Set(group.map(\.box))
+                    for answer in answers where asked.contains(answer.box) && contact(answer.box)?.server == server {
+                        if answer.online { online.insert(answer.box) } else { online.remove(answer.box) }
+                        if let text = answer.lastSeen, let date = Self.isoDate.date(from: text) { lastSeen[answer.box] = date }
+                    }
+                } else {
                     // Can't tell: better not shown online (and talked to live) when they may not be.
                     for contact in group where self.contact(contact.box)?.server == server { online.remove(contact.box) }
-                    return
                 }
-                let parse = ISO8601DateFormatter()
-                // Left out of the answer: the server doesn't know them (any more).
-                let answered = Set(answers.map(\.box))
-                for contact in group where !answered.contains(contact.box) && self.contact(contact.box)?.server == server {
-                    online.remove(contact.box)
-                }
-                // Only about whom we asked this server, and who still lives there.
-                let asked = Set(group.map(\.box))
-                for answer in answers where asked.contains(answer.box) && contact(answer.box)?.server == server {
-                    if answer.online { online.insert(answer.box) } else { online.remove(answer.box) }
-                    if let text = answer.lastSeen, let date = parse.date(from: text) { lastSeen[answer.box] = date }
-                }
+                if online != self.online { self.online = online }
+                if lastSeen != self.lastSeen { self.lastSeen = lastSeen }
             }
         }
+    }
+
+    private static let isoDate = ISO8601DateFormatter()
+
+    private func setStatus(_ new: Status) {
+        if status != new { status = new }
     }
 
     func refreshDirectory() {
@@ -612,7 +643,7 @@ final class WalkieStore: ObservableObject {
     }
 
     /// Menu bar news on its way, so a quick change doesn't send it twice.
-    private var telling: [String: Bool] = [:]
+    @ObservationIgnored private var telling: [String: Bool] = [:]
 
     // MARK: Live
 
@@ -692,13 +723,13 @@ final class WalkieStore: ObservableObject {
         return true
     }
 
-    private var liveTargets: LiveTargets?
+    @ObservationIgnored private var liveTargets: LiveTargets?
 
-    private var liveAnnounce: Timer?
+    @ObservationIgnored private var liveAnnounce: Timer?
     /// The session each listener of the current talk has.
-    private var liveSessions: [String: Data] = [:]
+    @ObservationIgnored private var liveSessions: [String: Data] = [:]
     /// When each listener last said they're hearing it.
-    private var liveHeard: [String: Date] = [:]
+    @ObservationIgnored private var liveHeard: [String: Date] = [:]
     /// Whose Mac says when it hears a live talk (newer ones do); only those can be
     /// told apart from a listener who's gone.
     private var answersLive: Set<String> {
@@ -754,12 +785,12 @@ final class WalkieStore: ObservableObject {
             try? await client.signal(sealed, to: contact.box, postToken: contact.postToken)
         }
     }
-    private var liveGrace: DispatchWorkItem?
-    private var kickedForLive = Date.distantPast
+    @ObservationIgnored private var liveGrace: DispatchWorkItem?
+    @ObservationIgnored private var kickedForLive = Date.distantPast
     /// Listeners who stopped hearing a live talk lately; not talked to live for two minutes,
     /// or until they answer again.
-    private var deaf: [String: Date] = [:]
-    private var onlineSince = Date.distantPast
+    @ObservationIgnored private var deaf: [String: Date] = [:]
+    @ObservationIgnored private var onlineSince = Date.distantPast
 
     /// Our own socket dropped. A live talk's frames don't go through it (they're posts
     /// to their server), and a dropout is often over in a second or two: give it a few
@@ -924,20 +955,37 @@ final class WalkieStore: ObservableObject {
 
     private func update(_ box: String, _ change: (inout Contact) -> Void) {
         guard let index = contacts.firstIndex(where: { $0.box == box }) else { return }
-        change(&contacts[index])
+        var contact = contacts[index]
+        change(&contact)
+        // Unchanged: no save, and nothing showing them redraws.
+        guard contact != contacts[index] else { return }
+        contacts[index] = contact
         saveContacts()
     }
 
     private func saveContacts() {
         if !samples { disk.save(contacts) }
+        // The notch's page and drop targets show who's there, their names and faces:
+        // only a change to those has it ask again.
+        let faces = contacts.map { PageFace(box: $0.box, name: $0.name, avatar: $0.avatar, accepted: $0.accepted) }
+        guard faces != pageFaces else { return }
+        pageFaces = faces
         onContactsChanged?()
     }
+
+    private struct PageFace: Equatable {
+        let box: String
+        let name: String
+        let avatar: Data?
+        let accepted: Bool
+    }
+
+    @ObservationIgnored private var pageFaces: [PageFace] = []
 
     func markRead(_ box: String) {
         guard unread[box] != nil else { return }
         unread[box] = nil
         saveUnread()
-        onContactsChanged?()
     }
 
     private func saveUnread() {
@@ -1113,10 +1161,10 @@ final class WalkieStore: ObservableObject {
     }
 
     /// Sends the server refused for good (too big, not allowed): only the retry button sends these again.
-    private var gaveUp: Set<String> = []
+    @ObservationIgnored private var gaveUp: Set<String> = []
     /// Failed posts in a row, per message, and when one that keeps failing may go again.
-    private var failedTries: [String: Int] = [:]
-    private var nextTry: [String: Date] = [:]
+    @ObservationIgnored private var failedTries: [String: Int] = [:]
+    @ObservationIgnored private var nextTry: [String: Date] = [:]
 
     /// Sends again what didn't go out, on each connect and catch-up. The same id goes again,
     /// so a copy that did arrive after all is recognised on their side.
@@ -1143,7 +1191,7 @@ final class WalkieStore: ObservableObject {
 
     /// Posts to each contact go one after another, so they arrive in the order they
     /// were sent. Each says whether it went.
-    private var outbox: [String: Task<Bool, Never>] = [:]
+    @ObservationIgnored private var outbox: [String: Task<Bool, Never>] = [:]
 
     private func deliver(_ message: WireMessage, attachments: [Data] = [], load: (() -> Loaded?)? = nil,
                          to contact: Contact, item: String?, quiet: Bool = false, onSent: ((Bool) -> Void)? = nil) {
@@ -1272,7 +1320,7 @@ final class WalkieStore: ObservableObject {
         enqueue([id])
     }
 
-    private var drainingPrevious = false
+    @ObservationIgnored private var drainingPrevious = false
 
     /// After a move to a new server, the old mailbox is read for a week: contacts who
     /// haven't heard about the move post there meanwhile.
@@ -1305,7 +1353,7 @@ final class WalkieStore: ObservableObject {
         }
     }
 
-    private var relocating: [String: Date] = [:]
+    @ObservationIgnored private var relocating: [String: Date] = [:]
 
     /// Unreachable, or their server doesn't know the mailbox.
     private static func suggestsMove(_ error: Error) -> Bool {
@@ -1575,7 +1623,7 @@ final class WalkieStore: ObservableObject {
         // ahead of ours can't put it in the future.
         item.at = min(item.at, Date())
         let before = chats[box]
-        guard append(item, to: box) else {
+        guard append(item, to: box, durable: true) else {
             // Not on disk: leave it on the server and try again, rather than have it
             // vanish at the next launch.
             chats[box] = before
@@ -1591,7 +1639,7 @@ final class WalkieStore: ObservableObject {
         update(box) { $0.lastActivity = Date() }
         if item.kind == .todo, contact.accepted { scheduleReminder(item, box: box) }
         if item.kind == .voice, autoPlay, contact.accepted, !isQuiet(), let audio = item.audio {
-            player.enqueue(item.id, url: disk.url(forMedia: audio))
+            player.enqueue(item.id, url: disk.url(forMedia: audio), box: box)
         }
         if contact.accepted { onIncoming?(self.contact(box) ?? contact, item) }
         remember(key)
@@ -1618,7 +1666,7 @@ final class WalkieStore: ObservableObject {
               let contact = contact(opened.senderBox), contact.accepted, opened.verify(with: contact.keys),
               let (message, _) = try? WireCodec.decode(opened.body),
               abs(message.at.timeIntervalSinceNow) < 120 else { return }
-        online.insert(contact.box)
+        if !online.contains(contact.box) { online.insert(contact.box) }
         switch message.kind {
         case .talking:
             setTalking(contact.box, message.active ?? false)
@@ -1647,7 +1695,7 @@ final class WalkieStore: ObservableObject {
     }
 
     /// Their face ripples while they talk to you; a live talk also says so in the notch.
-    private(set) var talkingLive: Set<String> = []
+    @ObservationIgnored private(set) var talkingLive: Set<String> = []
 
     private func setTalking(_ box: String, _ active: Bool, live: Bool = false) {
         talkingExpiry[box]?.cancel()
@@ -1667,32 +1715,43 @@ final class WalkieStore: ObservableObject {
 
     func markHeard(_ id: String) {
         for (box, items) in chats {
-            if let index = items.firstIndex(where: { $0.id == id && !$0.fromMe }) {
+            guard let index = items.firstIndex(where: { $0.id == id && !$0.fromMe }) else { continue }
+            if items[index].heard != true {
                 chats[box]?[index].heard = true
-                disk.save(chats[box] ?? [], for: box)
+                if !samples { disk.saveLater(chats[box] ?? [], for: box) }
             }
+            return
         }
     }
 
     // MARK: Chats
 
-    /// False when it couldn't be saved; it's in memory either way.
+    /// False when it couldn't be saved; it's in memory either way. `durable`: saved
+    /// before this returns, for a message whose server copy goes once it's on disk.
+    /// Otherwise it's written in the background.
     @discardableResult
-    private func append(_ item: ChatItem, to box: String) -> Bool {
+    private func append(_ item: ChatItem, to box: String, durable: Bool = false) -> Bool {
         var chat = chats[box] ?? []
         chat.append(item)
         // Plenty for a notch; older lines go, their files stay on disk until the contact is removed.
         if chat.count > Self.chatLimit { chat.removeFirst(chat.count - Self.chatLimit) }
         chats[box] = chat
-        return samples || disk.save(chat, for: box)
+        if samples { return true }
+        guard durable else {
+            disk.saveLater(chat, for: box)
+            return disk.ownsMailbox
+        }
+        return disk.save(chat, for: box)
     }
 
     static let chatLimit = 400
 
     private func mutate(_ id: String, in box: String, _ change: (inout ChatItem) -> Void) {
-        guard let index = chats[box]?.firstIndex(where: { $0.id == id }) else { return }
-        change(&chats[box]![index])
-        if !samples { disk.save(chats[box] ?? [], for: box) }
+        guard let index = chats[box]?.firstIndex(where: { $0.id == id }), var item = chats[box]?[index] else { return }
+        change(&item)
+        guard item != chats[box]?[index] else { return }
+        chats[box]?[index] = item
+        if !samples { disk.saveLater(chats[box] ?? [], for: box) }
     }
 
     func mediaURL(_ path: String) -> URL { disk.url(forMedia: path) }
@@ -1769,6 +1828,7 @@ extension WalkieStore {
     func demoSet(online: Set<String>) { self.online = online }
     func demoSet(status: Status) { self.status = status }
     func demoSet(talking: Set<String>) { self.talking = talking }
+    func demoSet(liveTo: Set<String>) { self.liveTo = liveTo }
     func demoSet(lastSeen: [String: Date]) { self.lastSeen = lastSeen }
     func demoSet(unread: [String: Int]) { self.unread = unread }
     func demoSet(chat: [ChatItem], for box: String) { chats[box] = chat }

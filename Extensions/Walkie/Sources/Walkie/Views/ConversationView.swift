@@ -7,9 +7,9 @@ import XNotchKit
 /// one-line composer. Holding the mic or the face records right here; your
 /// words form a bubble as you speak.
 struct ConversationView: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var player: VoicePlayer
-    @ObservedObject var ui: WalkieUI
+    let store: WalkieStore
+    let player: VoicePlayer
+    let ui: WalkieUI
     let contact: Contact
     let isActive: Bool
     let onHoldBegan: () -> Void
@@ -18,34 +18,71 @@ struct ConversationView: View {
     /// Where the face flies in from.
     var faces: Namespace.ID?
 
-    @State private var draft = ""
-    @State private var todoMode = false
-    @State private var remind: Reminder = .none
-    @State private var faceHolding = false
-    @FocusState private var focused: Bool
-
-    private var items: [ChatItem] { store.chats[contact.box] ?? [] }
     private var accent: Color { Color(hex: FacePalette.tintHex(for: contact.box)) ?? .orange }
-    private var isRecording: Bool { ui.recording == contact.box }
 
+    /// Its parts read the store for themselves: who's around redraws the header,
+    /// a new message the list, typing the composer, and nothing else.
     var body: some View {
         VStack(spacing: 0) {
-            header
+            ConversationHeader(store: store, ui: ui, contact: contact, accent: accent, onHoldBegan: onHoldBegan,
+                               onHoldEnded: onHoldEnded, onBack: onBack, faces: faces)
                 .frame(height: 40)
             if !contact.accepted { requestBanner.padding(.bottom, 4) }
-            messages
+            MessageList(store: store, player: player, ui: ui, contact: contact, accent: accent)
                 .frame(maxHeight: .infinity)
-            composer
+            ConversationComposer(store: store, ui: ui, contact: contact, accent: accent, onHoldBegan: onHoldBegan,
+                                 onHoldEnded: onHoldEnded)
                 .padding(.top, 6)
         }
         .padding(.bottom, 2)
-        .onAppear { store.markRead(contact.box) }
-        .onChange(of: store.unread[contact.box]) { _, _ in if isActive { store.markRead(contact.box) } }
-        // Came in while the notch was closed with this conversation open.
-        .onChange(of: isActive) { _, active in if active { store.markRead(contact.box) } }
+        .background(ReadWhileOpen(store: store, box: contact.box, isActive: isActive))
     }
 
-    // MARK: Header
+    private var requestBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "person.badge.plus").font(.system(size: 10, weight: .semibold))
+            Text("\(contact.firstName) added you. Answer in Settings → Extensions → Walkie.")
+        }
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(.white.opacity(0.6))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(.white.opacity(0.06)))
+    }
+}
+
+/// Keeps an open conversation read: what arrives while you look at it, and
+/// what came while the notch was closed on it. Its own view, so an unread
+/// count changing somewhere redraws only this.
+private struct ReadWhileOpen: View {
+    let store: WalkieStore
+    let box: String
+    let isActive: Bool
+
+    var body: some View {
+        Color.clear
+            .onAppear { store.markRead(box) }
+            .onChange(of: store.unread[box]) { _, _ in if isActive { store.markRead(box) } }
+            .onChange(of: isActive) { _, active in if active { store.markRead(box) } }
+    }
+}
+
+/// Back, their face (hold it to talk), their name and whether they're around.
+private struct ConversationHeader: View {
+    let store: WalkieStore
+    let ui: WalkieUI
+    let contact: Contact
+    let accent: Color
+    let onHoldBegan: () -> Void
+    let onHoldEnded: (Bool) -> Void
+    let onBack: () -> Void
+    var faces: Namespace.ID?
+
+    @State private var faceHolding = false
+
+    private var isRecording: Bool { ui.recording == contact.box }
+
+    var body: some View { header }
 
     private var header: some View {
         HStack(spacing: 8) {
@@ -115,41 +152,43 @@ struct ConversationView: View {
         if store.talking.contains(contact.box) { return accent }
         return store.online.contains(contact.box) ? KitStyle.green.opacity(0.85) : .white.opacity(0.4)
     }
+}
 
-    private var requestBanner: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "person.badge.plus").font(.system(size: 10, weight: .semibold))
-            Text("\(contact.firstName) added you. Answer in Settings → Extensions → Walkie.")
-        }
-        .font(.system(size: 10.5, weight: .medium))
-        .foregroundStyle(.white.opacity(0.6))
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(.white.opacity(0.06)))
-    }
+/// What was said, newest at the bottom, and your words forming as you speak.
+private struct MessageList: View {
+    let store: WalkieStore
+    let player: VoicePlayer
+    let ui: WalkieUI
+    let contact: Contact
+    let accent: Color
 
-    // MARK: Messages
+    private var items: [ChatItem] { store.chats[contact.box] ?? [] }
+    private var isRecording: Bool { ui.recording == contact.box }
 
-    private var rows: [MessageRowModel] { MessageRowModel.rows(for: items) }
+    var body: some View { messages }
 
     private var messages: some View {
-        ScrollViewReader { proxy in
+        // Worked out once per update, not once per use.
+        let rows = MessageRowModel.rows(for: items)
+        let split = EagerRows.split(rows.count)
+        return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                // Not lazy: at most 400 rows, and real heights make the bottom anchor exact.
                 VStack(spacing: 0) {
                     if rows.isEmpty && !isRecording {
                         emptyState
                     }
-                    ForEach(rows) { row in
-                        MessageRow(row: row, store: store, player: player, contact: contact, accent: accent)
-                            .id(row.id)
-                            .transition(.asymmetric(
-                                insertion: .offset(y: 12).combined(with: .opacity)
-                                    .combined(with: .scale(scale: 0.9, anchor: row.item.fromMe ? .bottomTrailing : .bottomLeading)),
-                                removal: .opacity))
+                    // History above the fold is built only once it's scrolled to:
+                    // each drawn piece of a row is a view AppKit visits on every
+                    // frame, and a full chat has thousands of them.
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows[..<split]) { row in messageRow(row) }
                     }
+                    // The newest are always built, so their real heights keep the
+                    // bottom anchor exact.
+                    ForEach(rows[split...]) { row in messageRow(row) }
                     if isRecording {
-                        LiveNoteBubble(recorder: store.recorder, accent: accent, cancelArmed: ui.cancelArmed)
+                        LiveNoteBubble(recorder: store.recorder, ui: ui, accent: accent,
+                                       onGrow: { scrollToEnd(proxy) })
                             .padding(.top, rows.last?.item.fromMe == true ? 3 : 8)
                             .transition(.offset(y: 12).combined(with: .opacity)
                                 .combined(with: .scale(scale: 0.85, anchor: .bottomTrailing)))
@@ -175,13 +214,21 @@ struct ConversationView: View {
             }
             .onChange(of: items.last?.id) { _, _ in scrollToEnd(proxy) }
             .onChange(of: isRecording) { _, _ in scrollToEnd(proxy) }
-            .onChange(of: store.recorder.transcript.count / 24) { _, _ in
-                if isRecording { scrollToEnd(proxy) }
-            }
         }
     }
 
     private static let end = "end"
+
+    private func messageRow(_ row: MessageRowModel) -> some View {
+        // Equatable: a row redraws only when its own message changes.
+        MessageRow(row: row, store: store, player: player, contact: contact, accent: accent)
+            .equatable()
+            .id(row.id)
+            .transition(.asymmetric(
+                insertion: .offset(y: 12).combined(with: .opacity)
+                    .combined(with: .scale(scale: 0.9, anchor: row.item.fromMe ? .bottomTrailing : .bottomLeading)),
+                removal: .opacity))
+    }
 
     private func scrollToEnd(_ proxy: ScrollViewProxy) {
         // After the new row's first layout, or it scrolls to where the row isn't yet.
@@ -203,7 +250,25 @@ struct ConversationView: View {
         .padding(.top, 22)
     }
 
-    // MARK: Composer
+}
+
+/// The mic to hold, and a line to type a message or a to-do.
+private struct ConversationComposer: View {
+    let store: WalkieStore
+    let ui: WalkieUI
+    let contact: Contact
+    let accent: Color
+    let onHoldBegan: () -> Void
+    let onHoldEnded: (Bool) -> Void
+
+    @State private var draft = ""
+    @State private var todoMode = false
+    @State private var remind: Reminder = .none
+    @FocusState private var focused: Bool
+
+    private var isRecording: Bool { ui.recording == contact.box }
+
+    var body: some View { composer }
 
     private var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -347,6 +412,17 @@ struct ConversationView: View {
     }()
 }
 
+/// Where a conversation's rows split into history, built lazily as it's
+/// scrolled to, and the newest, always built. The newest sixteen or so stay
+/// built, and the split moves in steps, so a new message rarely moves a row
+/// from one side to the other.
+enum EagerRows {
+    static func split(_ count: Int, newest: Int = 16, step: Int = 8) -> Int {
+        guard count > newest else { return 0 }
+        return (count - newest) / step * step
+    }
+}
+
 /// "‹": back to the faces.
 private struct BackChevron: View {
     let action: () -> Void
@@ -369,24 +445,20 @@ private struct BackChevron: View {
 }
 
 /// The composer while you talk: a pulsing dot, your voice, and the clock.
+/// Each piece reads the recorder for itself, so the strip doesn't redraw with every level.
 private struct RecordingStrip: View {
-    @ObservedObject var recorder: VoiceRecorder
+    let recorder: VoiceRecorder
     let firstName: String
     let cancelArmed: Bool
 
     var body: some View {
         HStack(spacing: 9) {
-            Circle()
-                .fill(cancelArmed ? Color.white.opacity(0.6) : Color(red: 1, green: 0.3, blue: 0.25))
-                .frame(width: 7, height: 7)
-                .opacity(Int(recorder.elapsed * 2).isMultiple(of: 2) ? 1 : 0.35)
-                .animation(.easeInOut(duration: 0.4), value: Int(recorder.elapsed * 2))
-            Text(Durations.clock(recorder.elapsed))
+            RecordingDot(color: cancelArmed ? Color.white.opacity(0.6) : Color(red: 1, green: 0.3, blue: 0.25),
+                         dim: 0.35)
+            RecordingClock(recorder: recorder)
                 .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.9))
-                .contentTransition(.numericText())
-                .animation(.snappy, value: Int(recorder.elapsed))
-            LiveWaveform(levels: recorder.levels, color: cancelArmed ? .red : .white.opacity(0.85))
+            RecorderWaveform(recorder: recorder, color: cancelArmed ? .red : .white.opacity(0.85))
                 .frame(height: 18)
             Text(cancelArmed ? "Let go to cancel" : "Let go to send")
                 .font(.system(size: 10.5, weight: .semibold))
@@ -400,9 +472,14 @@ private struct RecordingStrip: View {
 
 /// Your voice note forming in the conversation, words and all, before you let go.
 private struct LiveNoteBubble: View {
-    @ObservedObject var recorder: VoiceRecorder
+    let recorder: VoiceRecorder
+    /// Read here, not by the list: arming cancel redraws only this bubble.
+    let ui: WalkieUI
     let accent: Color
-    let cancelArmed: Bool
+    /// The words wrapped onto another line or so: keep the bubble in view.
+    let onGrow: () -> Void
+
+    private var cancelArmed: Bool { ui.cancelArmed }
 
     var body: some View {
         HStack {
@@ -426,6 +503,7 @@ private struct LiveNoteBubble: View {
                 .opacity(cancelArmed ? 0.55 : 1)
                 .animation(KitMotion.content, value: cancelArmed)
         }
+        .onChange(of: recorder.transcript.count / 24) { _, _ in onGrow() }
     }
 }
 
@@ -485,10 +563,19 @@ struct MessageRowModel: Identifiable, Equatable {
     let showsStatus: Bool
     var id: String { item.id }
 
+    /// A text message's words with its links, worked out once per text rather
+    /// than on every redraw (finding links is the costliest thing a row does).
+    @MainActor var linked: AttributedString { Self.linkedText(item.displayText) }
+
+    static func == (a: MessageRowModel, b: MessageRowModel) -> Bool {
+        a.item == b.item && a.stamp == b.stamp && a.tight == b.tight && a.showsStatus == b.showsStatus
+    }
+
     static func rows(for items: [ChatItem]) -> [MessageRowModel] {
         let visible = items.filter(\.hasContent)
         let lastMine = visible.last(where: \.fromMe)?.id
         var rows: [MessageRowModel] = []
+        rows.reserveCapacity(visible.count)
         var previous: ChatItem?
         for item in visible {
             let gap = previous.map { item.at.timeIntervalSince($0.at) } ?? .infinity
@@ -500,6 +587,18 @@ struct MessageRowModel: Identifiable, Equatable {
             previous = item
         }
         return rows
+    }
+
+    @MainActor private static var linkCache: [String: AttributedString] = [:]
+
+    @MainActor
+    private static func linkedText(_ text: String) -> AttributedString {
+        if let cached = linkCache[text] { return cached }
+        let linked = MessageRow.linked(text)
+        // A few conversations' worth; past that, start over rather than grow without end.
+        if linkCache.count > 2_000 { linkCache.removeAll(keepingCapacity: true) }
+        linkCache[text] = linked
+        return linked
     }
 
     /// "12:37" today, "Yesterday 12:37", "Mon 12:37" this week, "14 Nov 12:37" before.
@@ -572,14 +671,20 @@ extension View {
     }
 }
 
-private struct MessageRow: View {
+private struct MessageRow: View, Equatable {
     let row: MessageRowModel
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var player: VoicePlayer
+    let store: WalkieStore
+    let player: VoicePlayer
     let contact: Contact
     let accent: Color
 
     private var item: ChatItem { row.item }
+
+    /// What the row draws: its message and spacing, and the name and colour of
+    /// whom it's with. The store and player are the same objects every time.
+    nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool {
+        a.row == b.row && a.accent == b.accent && a.contact.box == b.contact.box && a.contact.name == b.contact.name
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -607,10 +712,10 @@ private struct MessageRow: View {
     @ViewBuilder
     private var content: some View {
         switch item.kind {
-        case .voice: VoiceBubble(item: item, store: store, player: player, accent: accent)
+        case .voice: VoiceBubble(item: item, store: store, player: player, accent: accent, box: contact.box)
         case .files: FilesBubble(item: item, store: store)
         case .text:
-            Text(Self.linked(item.displayText))
+            Text(row.linked)
                 .font(.system(size: 12.5))
                 .foregroundStyle(.white)
                 .tint(.white)
@@ -657,8 +762,7 @@ private struct MessageRow: View {
     /// Links in a message, underlined and clickable.
     static func linked(_ text: String) -> AttributedString {
         var attributed = AttributedString(text)
-        guard text.contains("."),
-              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return attributed }
+        guard text.contains("."), let detector = linkDetector else { return attributed }
         for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let url = match.url, let range = Range(match.range, in: text),
                   let lower = AttributedString.Index(range.lowerBound, within: attributed),
@@ -668,13 +772,16 @@ private struct MessageRow: View {
         }
         return attributed
     }
+
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 }
 
 private struct VoiceBubble: View {
     let item: ChatItem
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var player: VoicePlayer
+    let store: WalkieStore
+    let player: VoicePlayer
     let accent: Color
+    let box: String
 
     private var isPlaying: Bool { player.playing == item.id }
 
@@ -683,7 +790,7 @@ private struct VoiceBubble: View {
             HStack(spacing: 9) {
                 Button {
                     guard let audio = item.audio else { return }
-                    player.toggle(item.id, url: store.mediaURL(audio))
+                    player.toggle(item.id, url: store.mediaURL(audio), box: box)
                 } label: {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 11, weight: .bold))
@@ -693,10 +800,23 @@ private struct VoiceBubble: View {
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(PressScaleStyle(scale: 0.86))
-                NoteWaveform(levels: item.levels ?? [], progress: isPlaying ? player.progress : 0,
-                             bars: 26, tint: .white)
-                    .frame(width: 112, height: 20)
-                Text(Durations.clock(isPlaying ? (item.duration ?? 0) * player.progress : item.duration ?? 0))
+                // Only while it plays does the bubble follow the player, and then
+                // only its waveform and clock.
+                Group {
+                    if isPlaying {
+                        PlayingWaveform(player: player, levels: item.levels ?? [], bars: 26, tint: .white)
+                    } else {
+                        NoteWaveform(levels: item.levels ?? [], progress: 0, bars: 26, tint: .white)
+                    }
+                }
+                .frame(width: 112, height: 20)
+                Group {
+                    if isPlaying {
+                        PlayingClock(player: player, duration: item.duration ?? 0)
+                    } else {
+                        Text(Durations.clock(item.duration ?? 0))
+                    }
+                }
                     .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.8))
                     .contentTransition(.numericText())
@@ -725,7 +845,7 @@ private struct VoiceBubble: View {
 
 private struct FilesBubble: View {
     let item: ChatItem
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -804,7 +924,7 @@ private struct FileChip: View {
 
 private struct TodoCard: View {
     let item: ChatItem
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
     let contact: Contact
 
     private var done: Bool { item.done ?? false }
@@ -869,7 +989,7 @@ private struct TodoCard: View {
 private struct HoldToTalkButton: View {
     let onBegan: () -> Void
     let onEnded: (Bool) -> Void
-    @ObservedObject var ui: WalkieUI
+    let ui: WalkieUI
     let accent: Color
     let isRecording: Bool
     @State private var down = false

@@ -85,8 +85,8 @@ struct NotchShell: Shape {
 
 struct SceneView: View {
     @ObservedObject var stage: Stage
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var ui: WalkieUI
+    let store: WalkieStore
+    let ui: WalkieUI
     let pointer: NotchPointer
 
     private let notch = CGSize(width: 186, height: 32)
@@ -432,7 +432,7 @@ final class Director {
             let started = CACurrentMediaTime()
             self.tickHook = { _ in
                 let progress = (CACurrentMediaTime() - started) / 4.8
-                self.store.player.demoPlay(progress < 1 ? "a4" : nil, progress: min(1, progress))
+                self.store.player.demoPlay(progress < 1 ? "a4" : nil, progress: min(1, progress), box: progress < 1 ? aiko.box : nil)
                 if progress >= 1 {
                     self.tickHook = nil
                     self.store.demoUpdate("a4", in: aiko.box) { $0.heard = true }

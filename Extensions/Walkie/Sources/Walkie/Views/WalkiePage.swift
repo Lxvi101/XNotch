@@ -1,10 +1,12 @@
 import AppKit
+import Observation
 import SwiftUI
 import XNotchKit
 
 /// What the page shows, and how tall it is for it.
 @MainActor
-final class WalkieUI: ObservableObject {
+@Observable
+final class WalkieUI {
     enum Panel: Equatable {
         /// The faces, with a hint line under them.
         case hint
@@ -12,18 +14,18 @@ final class WalkieUI: ObservableObject {
         case chat(String)
     }
 
-    @Published private(set) var panel: Panel = .hint
+    private(set) var panel: Panel = .hint
     /// The face being held to talk to. A conversation records in place; on
     /// the faces, a card opens under them.
-    @Published private(set) var recording: String?
+    private(set) var recording: String?
     /// The pointer went far enough from the held face to cancel on release.
-    @Published var cancelArmed = false
+    var cancelArmed = false
     /// Faces that just sent: `true` when it failed.
-    @Published private(set) var sendBadges: [String: Bool] = [:]
-    @Published var notice: String?
+    private(set) var sendBadges: [String: Bool] = [:]
+    var notice: String?
 
-    var onHeightChange: (() -> Void)?
-    private var noticeWork: DispatchWorkItem?
+    @ObservationIgnored var onHeightChange: (() -> Void)?
+    @ObservationIgnored private var noticeWork: DispatchWorkItem?
 
     static let facesHeight: CGFloat = 80
     /// The tallest a page can be and still fit the notch's canvas under a
@@ -83,8 +85,8 @@ final class WalkieUI: ObservableObject {
 }
 
 struct WalkiePage: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var ui: WalkieUI
+    let store: WalkieStore
+    let ui: WalkieUI
     let isActive: Bool
     let openSettings: () -> Void
     let tick: () -> Void
@@ -192,7 +194,7 @@ extension View {
 /// Down starts a short timer: still down when it fires means talk; up
 /// before it means a click. Dragging far from the face arms cancel.
 struct HoldToTalkGesture: ViewModifier {
-    @ObservedObject var ui: WalkieUI
+    let ui: WalkieUI
     @Binding var holding: Bool
     let onHoldBegan: () -> Void
     let onHoldEnded: (Bool) -> Void
@@ -237,8 +239,8 @@ struct HoldToTalkGesture: ViewModifier {
 // MARK: Faces
 
 private struct FacesRow: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var ui: WalkieUI
+    let store: WalkieStore
+    let ui: WalkieUI
     let faces: Namespace.ID
     let onHoldBegan: (Contact) -> Void
     let onHoldEnded: (Contact, Bool) -> Void
@@ -267,9 +269,9 @@ private struct FacesRow: View {
 }
 
 private struct FaceButton: View {
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var ui: WalkieUI
-    @ObservedObject var player: VoicePlayer
+    let store: WalkieStore
+    let ui: WalkieUI
+    let player: VoicePlayer
     let contact: Contact
     let faces: Namespace.ID
     let onHoldBegan: () -> Void
@@ -283,10 +285,6 @@ private struct FaceButton: View {
 
     private var isSelected: Bool { isRecordingHere }
     private var isRecordingHere: Bool { ui.recording == contact.box }
-    private var playingProgress: Double? {
-        guard let id = player.playing, store.chats[contact.box]?.contains(where: { $0.id == id }) == true else { return nil }
-        return player.progress
-    }
 
     var body: some View {
         NotchHoverReader { hovering in
@@ -301,8 +299,8 @@ private struct FaceButton: View {
                     FaceImage(name: contact.name, seed: contact.box, avatar: contact.avatar)
                         .saturation(contact.accepted ? 1 : 0.2)
                         .matchedFace(contact.box, in: faces)
-                    if let progress = playingProgress {
-                        PlaybackRing(progress: progress).padding(-3)
+                    if player.playingBox == contact.box {
+                        PlaybackRing(player: player).padding(-3)
                     }
                     Circle()
                         .strokeBorder(.white.opacity(isSelected ? 0.95 : hovering ? 0.3 : 0.1), lineWidth: isSelected ? 2.5 : 1)
@@ -387,16 +385,12 @@ private struct FaceButton: View {
 
 /// The halo around the held face, breathing with your voice.
 private struct RecordingHalo: View {
-    @ObservedObject var recorder: VoiceRecorder
+    let recorder: VoiceRecorder
     let cancel: Bool
 
     var body: some View {
-        let level = CGFloat(recorder.levels.suffix(3).max() ?? 0)
-        Circle()
-            .fill((cancel ? Color.red : Color(red: 1, green: 0.42, blue: 0.24)).opacity(0.35))
-            .scaleEffect(1.15 + level * 0.55)
-            .blur(radius: 4)
-            .animation(.smooth(duration: 0.20), value: level)
+        HaloLayer(recorder: recorder,
+                  color: NSColor(cancel ? Color.red.opacity(0.35) : Color(red: 1, green: 0.42, blue: 0.24).opacity(0.35)))
     }
 }
 
@@ -435,7 +429,7 @@ private struct SettingsFace: View {
 // MARK: Panels
 
 private struct HintLine: View {
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
     let openSettings: () -> Void
 
     var body: some View {
@@ -469,33 +463,24 @@ private struct HintLine: View {
 }
 
 struct RecordingCard: View {
-    @ObservedObject var recorder: VoiceRecorder
+    let recorder: VoiceRecorder
     let contact: Contact
     let cancelArmed: Bool
 
+    /// The card itself doesn't read the recorder: its pieces do, each for what it
+    /// shows, so the waveform's ~47 updates a second redraw only the waveform.
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Circle()
-                    .fill(cancelArmed ? Color.white.opacity(0.5) : Color(red: 1, green: 0.3, blue: 0.25))
-                    .frame(width: 7, height: 7)
-                    .opacity(Int(recorder.elapsed * 2).isMultiple(of: 2) ? 1 : 0.35)
-                    .animation(.easeInOut(duration: 0.4), value: Int(recorder.elapsed * 2))
-                LiveWaveform(levels: recorder.levels, color: cancelArmed ? .red : .white)
+                RecordingDot(color: cancelArmed ? Color.white.opacity(0.5) : Color(red: 1, green: 0.3, blue: 0.25),
+                             dim: 0.35)
+                RecorderWaveform(recorder: recorder, color: cancelArmed ? .red : .white)
                     .frame(height: 30)
-                Text(Durations.clock(recorder.elapsed))
+                RecordingClock(recorder: recorder)
                     .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.9))
-                    .contentTransition(.numericText())
-                    .animation(.snappy, value: Int(recorder.elapsed))
             }
-            Text(caption)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(.white.opacity(recorder.transcript.isEmpty ? 0.38 : 0.78))
-                .lineLimit(2, reservesSpace: true)
-                .truncationMode(.head)
-                .contentTransition(.interpolate)
-                .animation(.easeInOut(duration: 0.22), value: recorder.transcript)
+            RecordingCaption(recorder: recorder, placeholder: "Talk to \(contact.firstName)…")
             HStack {
                 Text(cancelArmed ? "Release to throw it away" : "Release to send to \(contact.firstName)")
                 Spacer()
@@ -513,8 +498,46 @@ struct RecordingCard: View {
         }
         .animation(KitMotion.content, value: cancelArmed)
     }
+}
 
-    private var caption: String {
-        recorder.transcript.isEmpty ? "Talk to \(contact.firstName)…" : recorder.transcript
+/// The red dot that blinks while recording: lit for a half second, `dim` for
+/// the next, from the moment recording starts.
+struct RecordingDot: View {
+    let color: Color
+    let dim: Double
+    /// Eases between the two over 0.4 s; otherwise it snaps.
+    var fades = true
+
+    var body: some View {
+        RecordingDotLayer(color: NSColor(color), dim: dim, fades: fades)
+            .frame(width: 7, height: 7)
+    }
+}
+
+/// The recording's length, ticking over each second.
+struct RecordingClock: View {
+    let recorder: VoiceRecorder
+
+    var body: some View {
+        let seconds = Int(recorder.elapsed)
+        Text(Durations.clock(recorder.elapsed))
+            .contentTransition(.numericText())
+            .animation(.snappy, value: seconds)
+    }
+}
+
+/// Your words as you say them, under the faces.
+private struct RecordingCaption: View {
+    let recorder: VoiceRecorder
+    let placeholder: String
+
+    var body: some View {
+        Text(recorder.transcript.isEmpty ? placeholder : recorder.transcript)
+            .font(.system(size: 12, weight: .regular))
+            .foregroundStyle(.white.opacity(recorder.transcript.isEmpty ? 0.38 : 0.78))
+            .lineLimit(2, reservesSpace: true)
+            .truncationMode(.head)
+            .contentTransition(.interpolate)
+            .animation(.easeInOut(duration: 0.22), value: recorder.transcript)
     }
 }

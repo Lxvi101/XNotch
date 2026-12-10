@@ -52,9 +52,9 @@ enum MenuBarDemo {
 struct MenuBarScene: View {
     @ObservedObject var stage: MenuBarStage
     let cursor: CursorState
-    @ObservedObject var store: WalkieStore
-    @ObservedObject var model: MenuBarModel
-    @ObservedObject var ui: WalkieUI
+    let store: WalkieStore
+    let model: MenuBarModel
+    let ui: WalkieUI
     let composer: ComposerState
     let actions: ComposerActions
     let stripOrigin: CGPoint

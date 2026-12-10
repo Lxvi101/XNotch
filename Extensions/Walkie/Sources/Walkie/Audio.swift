@@ -1,15 +1,20 @@
 import AVFoundation
+import Observation
 import Speech
 
 /// Records a voice note while a face is held: AAC to a file, a live level
 /// for the waveform, and an on-device transcript as you speak.
+///
+/// Levels change ~47 times a second while recording: only the views that draw
+/// them read `levels`, so nothing else redraws at that rate.
 @MainActor
-final class VoiceRecorder: ObservableObject {
+@Observable
+final class VoiceRecorder {
     /// Recent loudness, 0…1, newest last; the waveform scrolls through it.
-    @Published private(set) var levels: [Float] = []
-    @Published private(set) var transcript = ""
-    @Published private(set) var elapsed: TimeInterval = 0
-    @Published private(set) var isRecording = false
+    private(set) var levels: [Float] = []
+    private(set) var transcript = ""
+    private(set) var elapsed: TimeInterval = 0
+    private(set) var isRecording = false
 
     struct Take {
         let url: URL
@@ -22,14 +27,14 @@ final class VoiceRecorder: ObservableObject {
     static let levelsPerSecond = 24.0
     static let maxDuration: TimeInterval = 120
 
-    private var engine: AVAudioEngine?
-    private var writer: TapWriter?
-    private var recognition: SFSpeechRecognitionTask?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var startedAt: Date?
-    private var clock: Timer?
-    private var allLevels: [Float] = []
-    private var onLimit: (() -> Void)?
+    @ObservationIgnored private var engine: AVAudioEngine?
+    @ObservationIgnored private var writer: TapWriter?
+    @ObservationIgnored private var recognition: SFSpeechRecognitionTask?
+    @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored private var startedAt: Date?
+    @ObservationIgnored private var clock: Timer?
+    @ObservationIgnored private var allLevels: [Float] = []
+    @ObservationIgnored private var onLimit: (() -> Void)?
 
     var micAuthorized: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
 
@@ -82,7 +87,10 @@ final class VoiceRecorder: ObservableObject {
                 request = r
                 recognition = recognizer.recognitionTask(with: r) { [weak self] result, _ in
                     guard let text = result?.bestTranscription.formattedString else { return }
-                    Task { @MainActor in self?.transcript = text }
+                    Task { @MainActor in
+                        guard let self, self.transcript != text else { return }
+                        self.transcript = text
+                    }
                 }
             }
         }
@@ -161,8 +169,15 @@ final class VoiceRecorder: ObservableObject {
     private func append(_ level: Float) {
         guard isRecording else { return }
         allLevels.append(level)
-        levels.append(level)
-        if levels.count > 64 { levels.removeFirst(levels.count - 64) }
+        levels = Self.scrolled(levels, adding: level)
+    }
+
+    /// The window the waveform shows, moved on by one, as one change.
+    private static func scrolled(_ levels: [Float], adding level: Float) -> [Float] {
+        var next = levels
+        next.append(level)
+        if next.count > 64 { next.removeFirst(next.count - 64) }
+        return next
     }
 
     static func downsample(_ levels: [Float], duration: TimeInterval) -> [UInt8] {
@@ -194,10 +209,9 @@ extension VoiceRecorder {
     }
 
     func demoFeed(level: Float, elapsed: TimeInterval, transcript: String) {
-        levels.append(level)
-        if levels.count > 64 { levels.removeFirst(levels.count - 64) }
-        self.elapsed = elapsed
-        self.transcript = transcript
+        levels = Self.scrolled(levels, adding: level)
+        if self.elapsed != elapsed { self.elapsed = elapsed }
+        if self.transcript != transcript { self.transcript = transcript }
     }
 
     func demoEnd() {
@@ -250,28 +264,35 @@ private final class TapWriter: @unchecked Sendable {
 }
 
 /// Plays voice notes one at a time and reports progress for the waveform.
+///
+/// `progress` changes 30 times a second while a note plays. Only the playing
+/// note's waveform and clock, and the ring on its face, read it; everything
+/// else reads `playing` or `playingBox`, which change once per note.
 @MainActor
-final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
-    @Published private(set) var playing: String?
-    @Published private(set) var progress: Double = 0
+@Observable
+final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
+    private(set) var playing: String?
+    /// Whose conversation the playing note is in, for the ring on their face.
+    private(set) var playingBox: String?
+    private(set) var progress: Double = 0
 
-    private var player: AVAudioPlayer?
-    private var clock: Timer?
-    private var queue: [(id: String, url: URL)] = []
-    var onFinish: ((String) -> Void)?
+    @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var clock: Timer?
+    @ObservationIgnored private var queue: [(id: String, url: URL, box: String?)] = []
+    @ObservationIgnored var onFinish: ((String) -> Void)?
 
-    func toggle(_ id: String, url: URL) {
+    func toggle(_ id: String, url: URL, box: String?) {
         if playing == id {
             stop()
         } else {
             queue.removeAll()
-            play(id, url: url)
+            play(id, url: url, box: box)
         }
     }
 
     /// Plays after whatever is playing, as messages arrive in a row.
-    func enqueue(_ id: String, url: URL) {
-        if playing == nil { play(id, url: url) } else { queue.append((id, url)) }
+    func enqueue(_ id: String, url: URL, box: String?) {
+        if playing == nil { play(id, url: url, box: box) } else { queue.append((id, url, box)) }
     }
 
     func stop() {
@@ -281,27 +302,32 @@ final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     #if DEBUG
-    func demoPlay(_ id: String?, progress: Double) {
-        playing = id
+    func demoPlay(_ id: String?, progress: Double, box: String? = nil) {
+        if playing != id { playing = id }
+        if playingBox != box { playingBox = box }
         self.progress = progress
     }
     #endif
 
-    private func play(_ id: String, url: URL) {
+    private func play(_ id: String, url: URL, box: String?) {
         player?.stop()
         guard let player = try? AVAudioPlayer(contentsOf: url) else { return }
         player.delegate = self
         player.play()
         self.player = player
         playing = id
+        playingBox = box
         progress = 0
         clock?.invalidate()
-        clock = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        let clock = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 guard let self, let player = self.player, player.duration > 0 else { return }
                 self.progress = player.currentTime / player.duration
             }
         }
+        // Keeps moving while a menu or a drag tracks the mouse.
+        RunLoop.main.add(clock, forMode: .common)
+        self.clock = clock
     }
 
     private func finish() {
@@ -309,8 +335,9 @@ final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         clock = nil
         if let playing { onFinish?(playing) }
         player = nil
-        playing = nil
-        progress = 0
+        if playing != nil { playing = nil }
+        if playingBox != nil { playingBox = nil }
+        if progress != 0 { progress = 0 }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -318,7 +345,7 @@ final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             self.finish()
             if !self.queue.isEmpty {
                 let next = self.queue.removeFirst()
-                self.play(next.id, url: next.url)
+                self.play(next.id, url: next.url, box: next.box)
             }
         }
     }

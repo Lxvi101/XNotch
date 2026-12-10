@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// work at all, who you are, adding friends, who asked to talk, your friends,
 /// how it behaves. Server and encryption details wait folded at the bottom.
 struct WalkieSettingsPane: View {
-    @ObservedObject var store: WalkieStore
+    @Bindable var store: WalkieStore
     @State private var revealed: String?
     @State private var showsServer = false
     @State private var showsSecurity = false
@@ -183,7 +183,7 @@ struct WalkieSettingsPane: View {
 /// Who's in your menu bar right now: drag faces between the two rows. People
 /// who have each other there can talk live.
 private struct MenuBarSection: View {
-    @ObservedObject var store: WalkieStore
+    @Bindable var store: WalkieStore
 
     private var inMenuBar: [Contact] { store.contacts.filter(\.isInMenuBar) }
     private var others: [Contact] { store.contacts.filter { $0.accepted && !$0.isInMenuBar } }
@@ -222,7 +222,7 @@ private struct FaceShelf: View {
     let title: String
     let empty: String
     let people: [Contact]
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
     let inMenuBar: Bool
     @State private var targeted = false
 
@@ -333,7 +333,7 @@ private struct SetupCard: View {
 
 /// Your invite out, theirs in, and people on your server, in one place.
 private struct AddFriendsSection: View {
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
     @State private var pasted = ""
     @State private var adding = false
     @State private var copied = false
@@ -451,7 +451,7 @@ private struct AddFriendsSection: View {
 
 /// Someone who added you and is waiting for a yes.
 private struct RequestRow: View {
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
     let contact: Contact
 
     var body: some View {
@@ -477,7 +477,7 @@ private struct RequestRow: View {
 }
 
 private struct FriendRow: View {
-    @ObservedObject var store: WalkieStore
+    let store: WalkieStore
     let contact: Contact
     @Binding var revealed: String?
 

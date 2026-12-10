@@ -41,8 +41,8 @@ struct FaceImage: View {
     var body: some View {
         GeometryReader { proxy in
             let size = min(proxy.size.width, proxy.size.height)
-            if let avatar, let image = NSImage(data: avatar) {
-                Image(nsImage: image).resizable().scaledToFill()
+            if let avatar, let image = FaceImage.decoded(avatar) {
+                Image(decorative: image, scale: 1).resizable().scaledToFill()
                     .frame(width: size, height: size)
                     .clipShape(Circle())
             } else {
@@ -61,6 +61,20 @@ struct FaceImage: View {
         .aspectRatio(1, contentMode: .fit)
     }
 
+    /// Pictures decoded once, not on every redraw of every face that shows them.
+    @MainActor private static let pictures = NSCache<NSData, CGImage>()
+
+    @MainActor
+    static func decoded(_ avatar: Data) -> CGImage? {
+        let key = avatar as NSData
+        if let image = pictures.object(forKey: key) { return image }
+        guard let source = CGImageSourceCreateWithData(key, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { return nil }
+        pictures.setObject(image, forKey: key)
+        return image
+    }
+
     /// A PNG of the face, for places that take image data (the drop zone).
     @MainActor
     static func png(name: String, seed: String, avatar: Data?, size: CGFloat = 76) -> Data? {
@@ -70,40 +84,6 @@ struct FaceImage: View {
         guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
         return bitmap.representation(using: .png, properties: [:])
-    }
-}
-
-/// Rings that keep leaving a face while someone is talking to you.
-struct TalkingRipples: View {
-    let color: Color
-    @State private var phase = false
-
-    var body: some View {
-        ZStack {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .stroke(color.opacity(0.7), lineWidth: 1.5)
-                    .scaleEffect(phase ? 1.9 : 1)
-                    .opacity(phase ? 0 : 0.9)
-                    .animation(.easeOut(duration: 1.6).repeatForever(autoreverses: false).delay(Double(index) * 0.53),
-                               value: phase)
-            }
-        }
-        .onAppear { phase = true }
-        .allowsHitTesting(false)
-    }
-}
-
-/// A ring that fills as a voice note plays.
-struct PlaybackRing: View {
-    let progress: Double
-
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: max(0.001, progress))
-            .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-            .rotationEffect(.degrees(-90))
-            .animation(.linear(duration: 1 / 30), value: progress)
     }
 }
 

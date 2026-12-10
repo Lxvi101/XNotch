@@ -1,5 +1,4 @@
 import AVFoundation
-import Combine
 import AppKit
 import SwiftUI
 import XNotchKit
@@ -22,13 +21,13 @@ final class WalkieExtension: XNotchExtension, NotchPageProviding, SettingsPanePr
     private var ui: WalkieUI?
     private var faceCache: [String: Data] = [:]
     private var menuBar: MenuBarController?
-    private var menuBarSetting: AnyCancellable?
+    private var menuBarSetting: Watch<Bool>?
     /// Whose conversation a click on the showing alert opens. Each alert
     /// replaces the last, so only the newest needs remembering.
     private var alertConversation: (alert: NotchAlert, box: String)?
     private var messageConversation: (message: NotchMessage, box: String)?
     private var pushToTalk: PushToTalkKey?
-    private var shortcutSetting: AnyCancellable?
+    private var shortcutSetting: Watch<TalkShortcut?>?
     /// Held keys with nobody to hear you live: a voice note for these people.
     private var keyNoteTo: [Contact] = []
 
@@ -66,7 +65,7 @@ final class WalkieExtension: XNotchExtension, NotchPageProviding, SettingsPanePr
                             about: contact?.box)
         }
         store.start()
-        menuBarSetting = store.$menuBarFaces.removeDuplicates().sink { [weak self, weak host, weak store] on in
+        menuBarSetting = Watch({ [weak store] in store?.menuBarFaces ?? false }) { [weak self, weak host, weak store] on in
             guard let self, let store else { return }
             if on, self.menuBar == nil {
                 let menuBar = MenuBarController(store: store, openSettings: { host?.notch.openSettings() }, tick: { host?.feedback.tick() })
@@ -81,17 +80,20 @@ final class WalkieExtension: XNotchExtension, NotchPageProviding, SettingsPanePr
         self.ui = ui
         let key = PushToTalkKey(onPress: { [weak self] in self?.keyPressed() },
                                 onRelease: { [weak self] in self?.keyReleased() })
-        shortcutSetting = store.$talkShortcut.removeDuplicates().sink { [weak store, weak key] shortcut in
-            store?.talkShortcutTaken = key?.register(shortcut) == false
+        shortcutSetting = Watch({ [weak store] in store?.talkShortcut }) { [weak store, weak key] shortcut in
+            let taken = key?.register(shortcut) == false
+            if store?.talkShortcutTaken != taken { store?.talkShortcutTaken = taken }
         }
         pushToTalk = key
     }
 
     func deactivate() {
+        shortcutSetting?.cancel()
         shortcutSetting = nil
         pushToTalk?.unregister()
         pushToTalk = nil
         keyNoteTo = []
+        menuBarSetting?.cancel()
         menuBarSetting = nil
         menuBar?.remove()
         menuBar = nil

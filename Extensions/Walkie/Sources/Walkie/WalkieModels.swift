@@ -208,6 +208,9 @@ private struct Lenient<Value: Decodable>: Decodable {
 struct WalkieDisk {
     let root: URL
     private let lock = MailboxLock()
+    /// Saves that can wait (a delivery tick, a heard note, the contacts) are
+    /// encoded and written here, off the main thread, newest snapshot wins.
+    private let writer = DiskWriter()
 
     var media: URL { root.appendingPathComponent("Media", isDirectory: true) }
     private var contactsURL: URL { root.appendingPathComponent("contacts.json") }
@@ -219,8 +222,9 @@ struct WalkieDisk {
         load([Contact].self, from: contactsURL)
     }
 
+    /// In the background: nothing waits on the contacts file.
     func save(_ contacts: [Contact]) {
-        write(try? WalkieJSON.encoder.encode(contacts), to: contactsURL)
+        later(contactsURL) { try? WalkieJSON.encoder.encode(contacts) }
     }
 
     /// A message still "sending" in the file never got its answer (a quit, a crash,
@@ -265,9 +269,30 @@ struct WalkieDisk {
         }
     }
 
+    /// Now, and whether it's on disk: for a message whose server copy is deleted only once it's saved.
     @discardableResult
     func save(_ chat: [ChatItem], for box: String) -> Bool {
-        write(try? WalkieJSON.encoder.encode(chat), to: chatURL(box))
+        let url = chatURL(box)
+        return writer.now(url) { write(try? WalkieJSON.encoder.encode(chat), to: url) }
+    }
+
+    /// In the background, for changes nothing waits on: a delivery tick, a heard
+    /// note, a message of ours (whose files are already saved).
+    func saveLater(_ chat: [ChatItem], for box: String) {
+        later(chatURL(box)) { try? WalkieJSON.encoder.encode(chat) }
+    }
+
+    /// Everything still waiting goes to disk now.
+    func flush() {
+        writer.flush()
+    }
+
+    private func later(_ url: URL, _ encode: @escaping @Sendable () -> Data?) {
+        let lock = lock
+        writer.later(url) {
+            guard lock.held else { return }
+            Self.write(encode(), to: url)
+        }
     }
 
     private var appliedURL: URL { root.appendingPathComponent("applied.json") }
@@ -278,7 +303,7 @@ struct WalkieDisk {
     }
 
     func saveApplied(_ keys: [String]) {
-        write(try? JSONEncoder().encode(keys), to: appliedURL)
+        later(appliedURL) { try? JSONEncoder().encode(keys) }
     }
 
     private var keptURL: URL { root.appendingPathComponent("kept.json") }
@@ -290,7 +315,7 @@ struct WalkieDisk {
     }
 
     func saveKept(_ kept: [String: String]) {
-        write(try? JSONEncoder().encode(kept), to: keptURL)
+        later(keptURL) { try? JSONEncoder().encode(kept) }
     }
 
     /// Held while this process uses the mailbox. True if it's ours (or already was).
@@ -302,14 +327,18 @@ struct WalkieDisk {
 
     var ownsMailbox: Bool { lock.held }
 
+    /// What's waiting is written first: it was saved while we held the mailbox.
     func unlockMailbox() {
+        writer.flush()
         lock.release()
     }
 
     func removeChat(_ box: String) {
         // Another copy owns these files.
         guard lock.held else { return }
-        try? FileManager.default.removeItem(at: chatURL(box))
+        let url = chatURL(box)
+        // A save on its way must not bring the chat back.
+        writer.now(url) { try? FileManager.default.removeItem(at: url) }
         try? FileManager.default.removeItem(at: media.appendingPathComponent(box, isDirectory: true))
     }
 
@@ -360,7 +389,13 @@ struct WalkieDisk {
 
     @discardableResult
     private func write(_ data: Data?, to url: URL) -> Bool {
-        guard let data, lock.held else { return false }
+        guard lock.held else { return false }
+        return Self.write(data, to: url)
+    }
+
+    @discardableResult
+    private static func write(_ data: Data?, to url: URL) -> Bool {
+        guard let data else { return false }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic, .completeFileProtection])
@@ -368,5 +403,45 @@ struct WalkieDisk {
         } catch {
             return false
         }
+    }
+}
+
+/// Writes files on one serial queue, in the order they were asked for. A file
+/// asked for again before its turn is written once, with the newest contents,
+/// so a burst of changes costs one encode and one write.
+final class DiskWriter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "dev.levi.XNotch.walkie.disk", qos: .utility)
+    /// Waiting writes by file. Only touched on `queue`.
+    private var waiting: [URL: @Sendable () -> Void] = [:]
+    private var order: [URL] = []
+
+    /// Written soon, off the caller's thread.
+    func later(_ url: URL, _ write: @escaping @Sendable () -> Void) {
+        queue.async {
+            if self.waiting.updateValue(write, forKey: url) == nil { self.order.append(url) }
+            // A beat for more changes to the same file to fold into this write.
+            self.queue.asyncAfter(deadline: .now() + 0.05) { self.writeWaiting() }
+        }
+    }
+
+    /// Runs `work` on the queue now and waits for it. A waiting write to the same
+    /// file is dropped: `work` brings that file up to date itself.
+    @discardableResult
+    func now<T>(_ url: URL, _ work: () -> T) -> T {
+        queue.sync {
+            if waiting.removeValue(forKey: url) != nil { order.removeAll { $0 == url } }
+            return work()
+        }
+    }
+
+    /// Writes everything waiting, and returns once it's on disk.
+    func flush() {
+        queue.sync { writeWaiting() }
+    }
+
+    private func writeWaiting() {
+        let urls = order
+        order.removeAll()
+        for url in urls { waiting.removeValue(forKey: url)?() }
     }
 }
