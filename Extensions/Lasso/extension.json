@@ -1,0 +1,12 @@
+{
+  "id": "lasso",
+  "name": "Lasso",
+  "version": "0.1.0",
+  "summary": "Hold a key, circle things on screen and say what to change. Ready to paste to an agent.",
+  "description": "Hold the Lasso key and the screen freezes. Circle what you mean with the pointer and say what should change: every circle gets a number, and what you say while drawing it becomes its note. Let go and an annotated screenshot plus a written brief land on your clipboard, ready for Claude, Codex or ChatGPT.\n\nSpeaking is optional: tap the key instead of holding it to mark things silently, and type a note if you like. Transcription uses your ChatGPT login from Codex when there is one, an OpenAI API key if you add one, or speech recognition on this Mac.",
+  "symbol": "lasso.badge.sparkles",
+  "tint": "#A25BFF",
+  "principalClass": "LassoPrincipal",
+  "kit": { "abi": 3, "minAPI": "1.13.0" },
+  "creator": { "name": "XNotch" }
+}

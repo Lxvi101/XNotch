@@ -98,6 +98,8 @@ enum MediaRecipe {
             }
         case .tool(let tool):
             return tool == .compress || tool == .halfSize ? h264Encoder(encoders) != nil : true
+        case .script:
+            return true
         }
     }
 
@@ -106,6 +108,7 @@ enum MediaRecipe {
         switch action {
         case .convert(let format): convert(to: format, kind: kind, info: info, quality: quality, encoders: encoders)
         case .tool(let tool): apply(tool, info: info, quality: quality, encoders: encoders)
+        case .script: []
         }
     }
 

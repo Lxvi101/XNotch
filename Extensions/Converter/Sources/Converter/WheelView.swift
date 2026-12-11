@@ -29,6 +29,53 @@ struct WheelView: View {
     }
 }
 
+// MARK: The preview
+
+/// The wheel as it would open, drawn in Settings: hover a slice to see what
+/// it does. Nothing can be dropped on it.
+struct WheelPreview: View {
+    static let scale: CGFloat = 0.7
+
+    @State private var model: WheelModel
+    @Namespace private var namespace
+
+    init(kind: FileKind, offer: Offer) {
+        let model = WheelModel(files: WheelFiles(previewing: kind, offer: offer))
+        model.isPresented = true
+        _model = State(initialValue: model)
+    }
+
+    var body: some View {
+        let side = WheelGeometry.panelSide
+        let shown = (model.geometry.radius + WheelGeometry.glassInset + WheelGeometry.shadowReach) * 2 * Self.scale
+        ZStack {
+            Glass(model: model)
+            Sectors(model: model, namespace: namespace)
+            Hub(model: model)
+        }
+        .frame(width: side, height: side)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            let hit: WheelGeometry.Hit? = switch phase {
+            case .active(let point): model.geometry.hit(CGPoint(x: point.x - side / 2, y: point.y - side / 2))
+            case .ended: nil
+            }
+            if hit != model.hovered { withAnimation(WheelMotion.hover) { model.hovered = hit } }
+        }
+        .scaleEffect(Self.scale)
+        .frame(width: shown, height: shown)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        let offer = model.files.offer
+        let formats = offer.formats.map(\.title).joined(separator: ", ")
+        let tools = offer.tools.map(\.title).joined(separator: ", ")
+        return "Wheel preview. Formats: \(formats.isEmpty ? "none" : formats). Tools: \(tools.isEmpty ? "none" : tools)."
+    }
+}
+
 // MARK: The glass
 
 /// The disc, then the pill: the same shape changing size, so the wheel
@@ -95,16 +142,19 @@ private struct Sectors: View {
                 }
             }
             if let ring = geometry.toolRing {
-                ForEach(Array(offer.tools.enumerated()), id: \.element.id) { index, tool in
-                    Sector(model: model, hit: .tool(index), operation: .tool(tool), index: index,
+                ForEach(Array(offer.tools.enumerated()), id: \.element.ringID) { index, action in
+                    Sector(model: model, hit: .tool(index), operation: action, index: index,
                            count: offer.tools.count, ring: ring, namespace: namespace) {
                         VStack(spacing: 2) {
-                            Image(systemName: tool.symbol)
+                            Image(systemName: action.symbol)
                                 .font(.system(size: 11, weight: .semibold))
-                            Text(tool.title.uppercased())
+                            Text(action.title.uppercased())
                                 .font(.system(size: 7.5, weight: .bold, design: .rounded))
                                 .tracking(0.5)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                         }
+                        .frame(maxWidth: 78)
                     }
                 }
             }
@@ -220,7 +270,8 @@ private struct HubFile: View {
                 }
             }
             .frame(width: 40, height: 40)
-            Text(files.urls.count > 1 ? "\(files.urls.count) files"
+            Text(files.urls.isEmpty ? files.kind.noun(1)
+                    : files.urls.count > 1 ? "\(files.urls.count) files"
                     : ByteCountFormatter.string(fromByteCount: model.totalSize, countStyle: .file))
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white.opacity(0.55))
@@ -246,11 +297,11 @@ private struct HubOperation: View {
                     .font(.system(size: 21, weight: .heavy, design: .rounded))
                     .foregroundStyle(.white)
                     .minimumScaleFactor(0.6)
-            case .tool(let tool):
-                Image(systemName: tool.symbol)
+            case .tool, .script:
+                Image(systemName: operation.symbol)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
-                Text(tool.verb)
+                Text(operation.hubLine)
                     .font(.system(size: 8.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
@@ -310,9 +361,11 @@ private struct Pill: View {
             switch job.operation {
             case .convert(let format): "Converting to \(format.title)"
             case .tool(let tool): tool == .copyText ? "Reading text" : "\(tool.title)…"
+            case .script(let script): "\(script.title)…"
             }
         case .done:
-            job.note != nil ? "Copied" : job.outputs.count > 1 ? "Saved \(job.outputs.count) files" : "Saved"
+            if !job.outputs.isEmpty { job.outputs.count > 1 ? "Saved \(job.outputs.count) files" : "Saved" }
+            else { job.doneTitle ?? (job.note != nil ? "Copied" : "Saved") }
         case .failed: "Couldn't \(job.operation.verb)"
         case .cancelled: "Cancelled"
         }
@@ -394,8 +447,8 @@ private struct PillBadge: View {
                 .foregroundStyle(.white)
                 .minimumScaleFactor(0.7)
                 .frame(width: 30)
-        case .tool(let tool):
-            Image(systemName: tool.symbol)
+        case .tool, .script:
+            Image(systemName: job.operation.symbol)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
         }
@@ -489,6 +542,16 @@ extension Action {
         switch self {
         case .convert(let format): "convert to \(format.title)"
         case .tool(let tool): tool == .copyText ? "copy the text" : tool.title.lowercased()
+        case .script(let script): "run \(script.title)"
+        }
+    }
+
+    /// Under the symbol in the hub: what a drop would do.
+    var hubLine: String {
+        switch self {
+        case .convert(let format): "Convert to \(format.title)"
+        case .tool(let tool): tool.verb
+        case .script(let script): script.title
         }
     }
 }

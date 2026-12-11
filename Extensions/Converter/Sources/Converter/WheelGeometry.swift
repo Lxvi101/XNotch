@@ -27,8 +27,12 @@ struct WheelGeometry: Equatable {
     let formatCount: Int
     let toolCount: Int
 
-    var formatRing: ClosedRange<CGFloat> { Self.hubRadius + Self.gap + 2...(toolCount > 0 ? 116 : 132) }
-    var toolRing: ClosedRange<CGFloat>? { toolCount > 0 ? formatRing.upperBound + Self.gap...Self.maximumRadius : nil }
+    /// With only one ring, it sits where the formats do.
+    var formatRing: ClosedRange<CGFloat> { Self.hubRadius + Self.gap + 2...(toolCount > 0 && formatCount > 0 ? 116 : 132) }
+    var toolRing: ClosedRange<CGFloat>? {
+        guard toolCount > 0 else { return nil }
+        return formatCount > 0 ? formatRing.upperBound + Self.gap...Self.maximumRadius : formatRing
+    }
     var radius: CGFloat { toolRing?.upperBound ?? formatRing.upperBound }
 
     /// What's under a point, or nil once it's off the wheel.
@@ -39,8 +43,10 @@ struct WheelGeometry: Equatable {
         if distance < hubEdge { return .hub }
         let angle = Self.angle(of: offset)
         if let toolRing {
-            let edge = between(formatRing.upperBound, toolRing.lowerBound)
-            if distance < edge { return formatCount > 0 ? .format(Self.index(at: angle, count: formatCount)) : nil }
+            if formatCount > 0 {
+                let edge = between(formatRing.upperBound, toolRing.lowerBound)
+                if distance < edge { return .format(Self.index(at: angle, count: formatCount)) }
+            }
             if distance < toolRing.upperBound + Self.reach { return .tool(Self.index(at: angle, count: toolCount)) }
             return nil
         }

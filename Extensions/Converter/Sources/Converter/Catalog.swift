@@ -2,8 +2,10 @@ import Foundation
 import UniformTypeIdentifiers
 
 /// What a file is, as far as converting it goes.
-enum FileKind: String, Sendable {
+enum FileKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case image, gif, pdf, document, video, audio
+
+    var id: String { rawValue }
 
     init?(_ type: UTType) {
         if type.conforms(to: .gif) { self = .gif }
@@ -168,55 +170,126 @@ enum Tool: String, CaseIterable, Hashable, Sendable, Identifiable {
 enum Action: Hashable, Sendable {
     case convert(Format)
     case tool(Tool)
+    case script(CustomScript)
 
     var title: String {
         switch self {
         case .convert(let format): format.title
         case .tool(let tool): tool.title
+        case .script(let script): script.title
+        }
+    }
+
+    /// For the outer ring, the hub and the pill. Formats show their name instead.
+    var symbol: String {
+        switch self {
+        case .convert: "arrow.triangle.2.circlepath"
+        case .tool(let tool): tool.symbol
+        case .script(let script): script.displaySymbol
+        }
+    }
+
+    /// Names the action in the layout settings, stable across launches.
+    var ringID: String {
+        switch self {
+        case .convert(let format): format.id
+        case .tool(let tool): tool.rawValue
+        case .script(let script): script.ringID
         }
     }
 }
 
 /// What the wheel offers for a kind of file.
-struct Offer: Equatable, Sendable {
+struct Offer: Hashable, Sendable {
     var formats: [Format]
-    var tools: [Tool]
+    /// The outer ring: tools and scripts.
+    var tools: [Action]
 
     var isEmpty: Bool { formats.isEmpty && tools.isEmpty }
 }
 
+/// The order of one ring and what's left off it. Items missing from
+/// `order`, like a format added in an update or a new script, go at the end.
+struct RingSetup: Codable, Hashable, Sendable {
+    var order: [String] = []
+    var hidden: Set<String> = []
+
+    /// Every item, shown or not, in the ring's order.
+    func arranged<Item>(_ items: [Item], id: (Item) -> String) -> [Item] {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return items.enumerated()
+            .sorted { a, b in
+                let ra = rank[id(a.element)] ?? order.count + a.offset
+                let rb = rank[id(b.element)] ?? order.count + b.offset
+                return ra < rb
+            }
+            .map(\.element)
+    }
+
+    func shown<Item>(_ items: [Item], id: (Item) -> String) -> [Item] {
+        arranged(items, id: id).filter { !hidden.contains(id($0)) }
+    }
+
+    var isDefault: Bool { order.isEmpty && hidden.isEmpty }
+}
+
+/// How the wheel is laid out for one kind of file.
+struct WheelLayout: Codable, Hashable, Sendable {
+    var formats = RingSetup()
+    var tools = RingSetup()
+
+    var isDefault: Bool { formats.isDefault && tools.isDefault }
+}
+
 enum Catalog {
-    /// The formats and tools for files of a kind, minus a format they're all
-    /// in already. Formats run clockwise from the top, the likeliest first.
-    static func offer(for kind: FileKind, sourceExtensions: [String]) -> Offer {
-        let extensions = Set(sourceExtensions.map { $0.lowercased() })
-        let formats: [Format]
-        let tools: [Tool]
+    /// Past these the labels stop fitting their slices.
+    static let maxFormats = 10
+    static let maxTools = 12
+
+    /// Every format files of a kind can become, likeliest first.
+    static func formats(for kind: FileKind) -> [Format] {
         switch kind {
-        case .image:
-            formats = [.jpg, .png, .heic, .webp, .pdf, .avif, .tiff, .gif]
-            tools = [.removeBackground, .compress, .halfSize, .stripMetadata, .copyText]
-        case .gif:
-            formats = [.mp4, .webm, .webp, .png, .jpg, .mov]
-            tools = []
-        case .pdf:
-            formats = [.jpg, .png, .docx, .txt, .rtf, .heic]
-            tools = [.compress, .copyText]
-        case .document:
-            formats = [.pdf, .docx, .txt, .rtf, .html, .odt]
-            tools = [.copyText]
-        case .video:
-            formats = [.mp4, .mov, .gif, .webm, .mp3, .m4a]
-            tools = [.compress, .halfSize, .mute, .stripMetadata]
-        case .audio:
-            formats = [.mp3, .m4a, .wav, .flac, .aiff, .ogg, .opus]
-            tools = []
+        case .image: [.jpg, .png, .heic, .webp, .pdf, .avif, .tiff, .gif]
+        case .gif: [.mp4, .webm, .webp, .png, .jpg, .mov]
+        case .pdf: [.jpg, .png, .docx, .txt, .rtf, .heic]
+        case .document: [.pdf, .docx, .txt, .rtf, .html, .odt]
+        case .video: [.mp4, .mov, .gif, .webm, .mp3, .m4a]
+        case .audio: [.mp3, .m4a, .wav, .flac, .aiff, .ogg, .opus]
         }
-        return Offer(formats: formats.filter { !extensions.isSubset(of: $0.aliases) }, tools: tools)
+    }
+
+    /// The built-in tools for files of a kind.
+    static func tools(for kind: FileKind) -> [Tool] {
+        switch kind {
+        case .image: [.removeBackground, .compress, .halfSize, .stripMetadata, .copyText]
+        case .gif: []
+        case .pdf: [.compress, .copyText]
+        case .document: [.copyText]
+        case .video: [.compress, .halfSize, .mute, .stripMetadata]
+        case .audio: []
+        }
+    }
+
+    /// Everything the outer ring can hold for a kind: its tools, then the scripts that take it.
+    static func outerItems(for kind: FileKind, scripts: [CustomScript]) -> [Action] {
+        tools(for: kind).map(Action.tool) + scripts.filter { $0.kinds.contains(kind) }.map(Action.script)
+    }
+
+    /// What the wheel shows for files of a kind, as laid out in Settings,
+    /// minus a format they're all in already. Slices run clockwise from the top.
+    static func offer(for kind: FileKind, sourceExtensions: [String], layout: WheelLayout = WheelLayout(),
+                      scripts: [CustomScript] = []) -> Offer {
+        let extensions = Set(sourceExtensions.map { $0.lowercased() })
+        let formats = layout.formats.shown(formats(for: kind), id: \.id)
+            .prefix(maxFormats)
+            .filter { extensions.isEmpty || !extensions.isSubset(of: $0.aliases) }
+        let tools = layout.tools.shown(outerItems(for: kind, scripts: scripts), id: \.ringID).prefix(maxTools)
+        return Offer(formats: Array(formats), tools: Array(tools))
     }
 
     /// Whether ffmpeg does the work. Everything else is macOS's own frameworks.
     static func needsFFmpeg(_ operation: Action, kind: FileKind) -> Bool {
+        if case .script = operation { return false }
         switch kind {
         case .video, .audio: return true
         case .gif:

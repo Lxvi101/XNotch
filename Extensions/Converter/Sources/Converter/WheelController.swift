@@ -15,6 +15,13 @@ struct WheelFiles {
         offer = Catalog.offer(for: kind, sourceExtensions: urls.map(\.pathExtension))
     }
 
+    /// No files, just what the wheel would offer: Settings' preview.
+    init(previewing kind: FileKind, offer: Offer) {
+        urls = []
+        self.kind = kind
+        self.offer = offer
+    }
+
     /// Read once, when the wheel opens.
     var totalSize: Int64 {
         urls.reduce(Int64(0)) { total, url in
@@ -57,7 +64,7 @@ final class WheelModel {
     func operation(for hit: WheelGeometry.Hit?) -> Action? {
         switch hit {
         case .format(let index): files.offer.formats.indices.contains(index) ? .convert(files.offer.formats[index]) : nil
-        case .tool(let index): files.offer.tools.indices.contains(index) ? .tool(files.offer.tools[index]) : nil
+        case .tool(let index): files.offer.tools.indices.contains(index) ? files.offer.tools[index] : nil
         case .hub, nil: nil
         }
     }

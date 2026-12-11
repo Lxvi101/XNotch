@@ -139,6 +139,10 @@ final class ConverterPreferences: ObservableObject {
     @Published var output: OutputLocation { didSet { defaults.set(output.rawValue, forKey: "output") } }
     @Published var revealWhenDone: Bool { didSet { defaults.set(revealWhenDone, forKey: "revealWhenDone") } }
     @Published var ffmpegPath: String? { didSet { defaults.set(ffmpegPath, forKey: "ffmpegPath") } }
+    /// The wheel's rings for each kind of file; a kind left out is laid out as shipped.
+    @Published var layouts: [FileKind: WheelLayout] { didSet { save(layouts, forKey: "layouts") } }
+    /// Your scripts, in the order Settings lists them.
+    @Published var scripts: [CustomScript] { didSet { save(scripts, forKey: "scripts") } }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
@@ -149,5 +153,33 @@ final class ConverterPreferences: ObservableObject {
         output = defaults.string(forKey: "output").flatMap(OutputLocation.init) ?? .besideOriginal
         revealWhenDone = defaults.bool(forKey: "revealWhenDone")
         ffmpegPath = defaults.string(forKey: "ffmpegPath")
+        let stored = Self.load([String: WheelLayout].self, from: defaults, forKey: "layouts") ?? [:]
+        layouts = Dictionary(uniqueKeysWithValues: stored.compactMap { key, layout in
+            FileKind(rawValue: key).map { ($0, layout) }
+        })
+        scripts = Self.load([CustomScript].self, from: defaults, forKey: "scripts") ?? []
+    }
+
+    func layout(for kind: FileKind) -> WheelLayout {
+        layouts[kind] ?? WheelLayout()
+    }
+
+    func setLayout(_ layout: WheelLayout, for kind: FileKind) {
+        layouts[kind] = layout.isDefault ? nil : layout
+    }
+
+    private func save<Value: Encodable>(_ value: Value, forKey key: String) {
+        let encodable: any Encodable = if let layouts = value as? [FileKind: WheelLayout] {
+            // Keyed by name, so the JSON is an object rather than a list of pairs.
+            Dictionary(uniqueKeysWithValues: layouts.map { ($0.key.rawValue, $0.value) })
+        } else {
+            value
+        }
+        guard let data = try? JSONEncoder().encode(encodable) else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    private static func load<Value: Decodable>(_ type: Value.Type, from defaults: UserDefaults, forKey key: String) -> Value? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
     }
 }

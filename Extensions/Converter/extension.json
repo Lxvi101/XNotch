@@ -6,6 +6,6 @@
   "symbol": "arrow.triangle.2.circlepath",
   "tint": "#FF7A2F",
   "principalClass": "ConverterPrincipal",
-  "kit": { "abi": 3, "minAPI": "1.6.0" },
+  "kit": { "abi": 3, "minAPI": "1.9.0" },
   "creator": { "name": "XNotch" }
 }

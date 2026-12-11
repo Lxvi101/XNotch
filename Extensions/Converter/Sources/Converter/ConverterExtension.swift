@@ -77,13 +77,18 @@ final class ConverterExtension: XNotchExtension {
     /// build, which has them all.
     private func available(_ files: WheelFiles) -> WheelFiles? {
         var files = files
+        if let preferences {
+            files.offer = Catalog.offer(for: files.kind, sourceExtensions: files.urls.map(\.pathExtension),
+                                        layout: preferences.layout(for: files.kind),
+                                        scripts: preferences.scripts.filter(\.isRunnable))
+        }
         if let encoders = ffmpeg?.location?.encoders {
             let kind = files.kind
             func works(_ action: Action) -> Bool {
                 !Catalog.needsFFmpeg(action, kind: kind) || MediaRecipe.isSupported(action, kind: kind, encoders: encoders)
             }
             files.offer.formats.removeAll { !works(.convert($0)) }
-            files.offer.tools.removeAll { !works(.tool($0)) }
+            files.offer.tools.removeAll { !works($0) }
         }
         return files.offer.isEmpty ? nil : files
     }
@@ -93,7 +98,7 @@ final class ConverterExtension: XNotchExtension {
         openWheel?.dismiss()
         // Until a search says otherwise, ffmpeg is assumed to be there.
         let missing = ffmpeg.hasSearched && ffmpeg.location == nil
-        let actions = files.offer.formats.map(Action.convert) + files.offer.tools.map(Action.tool)
+        let actions = files.offer.formats.map(Action.convert) + files.offer.tools
         let needsFFmpeg = missing ? Set(actions.filter { Catalog.needsFFmpeg($0, kind: files.kind) }) : []
         let wheel = WheelController(files: files, at: point, needsFFmpeg: needsFFmpeg, mode: mode)
         wheel.tick = { [weak host] in host?.feedback.tick() }
@@ -111,7 +116,7 @@ final class ConverterExtension: XNotchExtension {
         // shelf's job shows itself, its files landing on the shelf.
         guard job.phase == .done, job.deliver == nil, Date().timeIntervalSince(job.started) > 6 else { return }
         host?.notch.showAlert(NotchAlert(symbol: "checkmark.circle.fill", tint: "#5CE68F",
-                                         title: job.operation.title, value: job.note == nil ? "Saved" : "Copied"))
+                                         title: job.operation.title, value: job.doneTitle ?? (job.note == nil ? "Saved" : "Copied")))
     }
 }
 

@@ -65,6 +65,8 @@ final class ConversionJob {
     var deliver: (@MainActor ([URL]) -> Void)?
     /// What happened, when there's no file to show: "Copied 120 words".
     var note: String?
+    /// The pill's title once done, when "Saved" or "Copied" isn't it: a script that just ran.
+    var doneTitle: String?
     let started = Date()
     fileprivate var task: Task<Void, Never>?
 
@@ -131,6 +133,7 @@ final class ConversionRunner {
     private func run(_ job: ConversionJob) async throws {
         let quality = preferences.quality
         if job.operation == .tool(.copyText) { return try await copyText(job) }
+        if case .script(let script) = job.operation { return try await runScript(script, job) }
         var ffmpegLocation: FFmpeg.Location?
         if Catalog.needsFFmpeg(job.operation, kind: job.kind) {
             ffmpegLocation = try await ffmpeg.resolve { [weak job] state in
@@ -189,6 +192,9 @@ final class ConversionRunner {
             case .video, .audio:
                 throw ConversionError.message("ffmpeg is needed for this.")
             }
+
+        case .script:
+            throw ConversionError.message("Scripts run on their own.")
 
         case .tool(let tool):
             let isMedia = kind == .video || kind == .audio
@@ -275,6 +281,51 @@ final class ConversionRunner {
         NSPasteboard.general.setString(text, forType: .string)
         let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
         job.note = words == 1 ? "Copied 1 word" : "Copied \(words.formatted()) words"
+    }
+}
+
+extension ConversionRunner {
+    /// Runs a script on the files, once each or once for all. What it makes
+    /// in the output folder, and the files it prints the paths of, are the
+    /// result; or what it prints is copied.
+    fileprivate func runScript(_ script: CustomScript, _ job: ConversionJob) async throws {
+        let batches = script.run == .eachFile ? job.sources.map { [$0] } : [job.sources]
+        let sources = Set(job.sources.map { $0.standardizedFileURL.path })
+        var printed: [String] = []
+        for (index, batch) in batches.enumerated() {
+            try Task.checkCancellation()
+            let directory = directory(batch[0])
+            let before = ScriptEngine.contents(of: directory)
+            let outcome = try await ScriptEngine.run(script, files: batch, directory: directory, kind: job.kind)
+            guard outcome.status == 0 else { throw ConversionError.message(ScriptEngine.failure(outcome)) }
+            let text = outcome.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { printed.append(text) }
+            if script.result == .files {
+                let made = ScriptEngine.contents(of: directory).subtracting(before).sorted()
+                    .map { directory.appendingPathComponent($0).standardizedFileURL }
+                let found = ScriptEngine.printedFiles(in: outcome.output, directory: directory) + made
+                for url in found where !sources.contains(url.path) && !job.outputs.contains(url) {
+                    job.outputs.append(url)
+                }
+            }
+            job.completed = batch.count == 1 ? index + 1 : job.sources.count
+            job.progress = Double(index + 1) / Double(batches.count)
+        }
+        switch script.result {
+        case .clipboard:
+            let text = printed.joined(separator: "\n")
+            guard !text.isEmpty else { throw ConversionError.message("The script didn't print anything.") }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            job.doneTitle = "Copied"
+            job.note = text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(80)) }
+        case .files where job.outputs.isEmpty:
+            job.doneTitle = "Done"
+            job.note = printed.last?.split(whereSeparator: \.isNewline).last.map { String($0.prefix(80)) }
+                ?? (job.sources.count == 1 ? job.sources[0].lastPathComponent : "\(job.sources.count) files")
+        case .files:
+            break
+        }
     }
 }
 

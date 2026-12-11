@@ -170,6 +170,77 @@ final class ConversionTests: XCTestCase {
         XCTAssertEqual(job.phase, .cancelled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("Long.webm").path))
     }
+
+    // MARK: Scripts
+
+    private func script(_ source: String, run: CustomScript.Run = .eachFile,
+                        result: CustomScript.Result = .files) -> Action {
+        .script(CustomScript(name: "Test", symbol: "terminal", kinds: [.image], source: source, run: run, result: result))
+    }
+
+    private func runScript(_ action: Action, on sources: [URL]) async -> ConversionJob {
+        let job = ConversionJob(operation: action, kind: .image, sources: sources)
+        let done = expectation(description: "script")
+        runner.onFinish = { finished in if finished === job { done.fulfill() } }
+        runner.start(job)
+        await fulfillment(of: [done], timeout: 60)
+        return job
+    }
+
+    func testScriptFilesInTheOutputFolderAreTheResult() async throws {
+        let a = try makePNG(alpha: false), b = try makePNG(alpha: true)
+        let job = await runScript(script(#"cp "$1" "$XNOTCH_OUTPUT_DIR/${1:t:r} (Copy).png""#), on: [a, b])
+        XCTAssertEqual(job.phase, .done)
+        XCTAssertEqual(Set(job.outputs.map(\.lastPathComponent)),
+                       ["\(a.deletingPathExtension().lastPathComponent) (Copy).png",
+                        "\(b.deletingPathExtension().lastPathComponent) (Copy).png"])
+        XCTAssertEqual(job.completed, 2)
+    }
+
+    func testScriptPrintedPathsAreTheResult() async throws {
+        let a = try makePNG(alpha: false)
+        let elsewhere = folder.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let job = await runScript(script(#"cp "$@" "\#(elsewhere.path)/out.png"; echo "\#(elsewhere.path)/out.png""#,
+                                         run: .allFiles), on: [a])
+        XCTAssertEqual(job.phase, .done)
+        XCTAssertEqual(job.outputs.map(\.lastPathComponent), ["out.png"])
+    }
+
+    func testScriptWithNothingMadeIsDone() async throws {
+        let a = try makePNG(alpha: false)
+        let job = await runScript(script(#"echo "looked at ${#@} file""#), on: [a])
+        XCTAssertEqual(job.phase, .done)
+        XCTAssertEqual(job.doneTitle, "Done")
+        XCTAssertEqual(job.note, "looked at 1 file")
+    }
+
+    func testScriptErrorShowsItsLastLine() async throws {
+        let a = try makePNG(alpha: false)
+        let job = await runScript(script("echo working; echo 'no such thing' >&2; exit 3"), on: [a])
+        XCTAssertEqual(job.phase, .failed("no such thing"))
+    }
+
+    func testScriptCanCopyWhatItPrints() async throws {
+        let a = try makePNG(alpha: false)
+        let job = await runScript(script(#"print -r -- "kind=$XNOTCH_FILE_KIND count=$#""#, run: .allFiles, result: .clipboard), on: [a])
+        XCTAssertEqual(job.phase, .done)
+        XCTAssertEqual(job.doneTitle, "Copied")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "kind=image count=1")
+    }
+
+    func testCancellingStopsTheScript() async throws {
+        let a = try makePNG(alpha: false)
+        let job = ConversionJob(operation: script("sleep 30"), kind: .image, sources: [a])
+        let done = expectation(description: "cancelled")
+        runner.onFinish = { finished in if finished === job { done.fulfill() } }
+        runner.start(job)
+        try await Task.sleep(for: .milliseconds(400))
+        job.cancel()
+        await fulfillment(of: [done], timeout: 10)
+        XCTAssertEqual(job.phase, .cancelled)
+    }
+
 }
 
 import PDFKit

@@ -4,15 +4,31 @@ import SwiftUI
 struct ConverterSettingsPane: View {
     @ObservedObject var preferences: ConverterPreferences
     let ffmpeg: FFmpeg
+    /// The kind of file whose wheel is being laid out.
+    @State private var kind = FileKind.image
+    @State private var editing: CustomScript?
 
     var body: some View {
         Form {
             opening
+            WheelLayoutSections(preferences: preferences, kind: $kind) { editing = $0 }
+            ScriptsSection(preferences: preferences, kind: kind) { editing = $0 }
             output
             FFmpegSection(ffmpeg: ffmpeg, preferences: preferences)
         }
         .formStyle(.grouped)
         .onAppear { ffmpeg.refresh() }
+        .sheet(item: $editing) { script in
+            ScriptEditor(script: script, isNew: !preferences.scripts.contains { $0.id == script.id }) { saved in
+                if let index = preferences.scripts.firstIndex(where: { $0.id == saved.id }) {
+                    preferences.scripts[index] = saved
+                } else {
+                    preferences.scripts.append(saved)
+                }
+            } onDelete: {
+                preferences.scripts.removeAll { $0.id == script.id }
+            }
+        }
     }
 
     private var opening: some View {
@@ -34,7 +50,7 @@ struct ConverterSettingsPane: View {
         } header: {
             Text("Opening the Wheel")
         } footer: {
-            Text("While dragging files, hold the key to open the wheel under the pointer. Without it, drags are left alone. Drop on a format to convert, on the outer ring for tools, or in the middle to cancel. When the files in the tray or on a shelf are all one kind, Convert in its menu opens the wheel for all of them at once.")
+            Text("While dragging files, hold the key to open the wheel under the pointer. Without it, drags are left alone. Drop on a format to convert, on the outer ring for tools and your scripts, or in the middle to cancel. When the files in the tray or on a shelf are all one kind, Convert in its menu opens the wheel for all of them at once.")
                 .foregroundStyle(.secondary)
         }
     }
