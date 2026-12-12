@@ -161,11 +161,10 @@ pub fn run(
     }
     ensure!(!defs.is_empty(), "no servers to import");
     let binary = root.join("xnotch-mcp-shim");
-    claude["mcpServers"] = json!({"xnotch":{"command":binary,"args":["shim"]}});
+    claude["mcpServers"] = json!({"xnotch":{"command":binary}});
     let mut table = Table::new();
     table["xnotch"] = Item::Table(Table::new());
     table["xnotch"]["command"] = toml_edit::value(binary.to_string_lossy().to_string());
-    table["xnotch"]["args"] = toml_edit::value(["shim"].into_iter().collect::<toml_edit::Array>());
     codex["mcp_servers"] = Item::Table(table);
     let new_b = codex.to_string();
     new_b.parse::<DocumentMut>()?;

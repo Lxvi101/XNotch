@@ -62,6 +62,12 @@ async fn control(State(api): State<Api>, h: HeaderMap, Json(data): Json<V>) -> R
     let hub = api.hub;
     if let Some(on) = data["lock"].as_bool() {
         hub.lock(on);
+        if !on {
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                hub.restore().await;
+            });
+        }
     }
     if let Some(id) = data["decision"].as_str() {
         hub.decide(id, data["allow"] == true);

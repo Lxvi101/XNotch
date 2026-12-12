@@ -76,6 +76,7 @@ struct State {
     db: Connection,
     activity: u64,
     lock_until: f64,
+    restore: std::collections::HashSet<Key>,
 }
 #[derive(Clone)]
 pub struct Hub(Arc<Mutex<State>>);
@@ -186,6 +187,7 @@ impl Hub {
             asks: HashMap::new(),
             activity: 0,
             lock_until: 0.,
+            restore: Default::default(),
         }))))
     }
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -478,8 +480,14 @@ impl Hub {
         let mut s = self.state();
         let locked = s.lock_until > now();
         let mut stopped = vec![];
-        let State { servers, pool, .. } = &mut *s;
-        pool.retain(|(name, _), p| {
+        let State {
+            servers,
+            pool,
+            restore,
+            ..
+        } = &mut *s;
+        pool.retain(|key, p| {
+            let name = &key.0;
             let opts = &servers[name];
             let mut idle = opts["idle"].as_f64().unwrap_or(0.);
             if locked && (idle == 0. || idle > 20.) {
@@ -490,14 +498,49 @@ impl Hub {
                     && Arc::strong_count(p) == 1
                     && (force || idle > 0. && p.idle().as_secs_f64() >= idle);
             if drop {
+                if locked && !p.dead() {
+                    restore.insert(key.clone());
+                }
                 stopped.push(name.clone());
             }
             !drop
         });
         stopped
     }
+    // Resume only sessions which Lock-in trimmed and which still have a client.
+    // Never evict another instance to do this.
+    pub async fn restore(&self) {
+        let pending = {
+            let mut s = self.state();
+            if s.lock_until > now() {
+                return;
+            }
+            std::mem::take(&mut s.restore)
+        };
+        for key in pending {
+            let client = {
+                let mut s = self.state();
+                if s.pool.contains_key(&key) || !enabled(&s.servers[&key.0]) {
+                    continue;
+                }
+                if s.lock_until > now() || s.pool.len() >= s.limit {
+                    s.restore.insert(key);
+                    continue;
+                }
+                if key.1.is_empty() {
+                    s.clients.values().next().cloned()
+                } else {
+                    s.clients.get(&key.1).cloned()
+                }
+            };
+            if let Some(client) = client {
+                let _ = self.acquire(&key.0, &client).await;
+            }
+        }
+    }
     pub async fn tick(&self) {
         self.trim(false);
+        self.restore().await;
         let mut expired = vec![];
         let mut restart = vec![];
         let mut gone = vec![];
@@ -617,5 +660,8 @@ mod lease_tests {
         assert!(hub.trim(false).is_empty());
         hub.lock(true);
         assert_eq!(hub.trim(false), ["demo"]);
+        hub.lock(false);
+        hub.restore().await;
+        assert_eq!(hub.status()["servers"][0]["state"], "running");
     }
 }

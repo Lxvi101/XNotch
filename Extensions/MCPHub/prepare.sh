@@ -13,14 +13,14 @@ for arch in ${=${ARCHITECTURES:-"arm64 x86_64"}}; do
     targets+=("$target")
 done
 for name in xnotch-mcp xnotch-mcp-shim; do
-inputs=()
-for target in "${targets[@]}"; do inputs+=("target/$target/release/$name"); done
-out=../Resources/Hub/$name
-lipo -create "${inputs[@]}" -output "$out"
-identity=${CODE_SIGN_IDENTITY:--}
-if [[ "$identity" == "-" ]]; then
-    codesign --force --sign - "$out"
-else
-    codesign --force --options runtime --timestamp --sign "$identity" "$out"
-fi
+    inputs=()
+    for target in "${targets[@]}"; do inputs+=("target/$target/release/$name"); done
+    out=../Resources/Hub/$name
+    lipo -create "${inputs[@]}" -output "$out"
+    identity=${CODE_SIGN_IDENTITY:--}
+    if [[ "$identity" == "-" ]]; then
+        codesign --force --sign - "$out"
+    else
+        codesign --force --options runtime --timestamp --sign "$identity" "$out"
+    fi
 done
