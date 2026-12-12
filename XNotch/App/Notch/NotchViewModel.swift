@@ -60,6 +60,9 @@ final class NotchViewModel: ObservableObject {
     @Published private(set) var dropFaces: [FaceDropTarget] = []
     @Published private(set) var notchSize: CGSize
 
+    @Published private(set) var canvasSize: CGSize
+    private(set) var pageLimit: CGFloat
+
     let services: NotchServices
     let shelf: ShelfStore
     let media: NowPlayingService
@@ -104,15 +107,20 @@ final class NotchViewModel: ObservableObject {
 
     private let mediaIdleDelay: TimeInterval = 6
 
-    init(notchSize: CGSize, services: NotchServices) {
+    init(notchSize: CGSize, availableHeight: CGFloat, services: NotchServices) {
         self.notchSize = notchSize
+        pageLimit = NotchMetrics.pageLimit(notch: notchSize, availableHeight: availableHeight)
+        canvasSize = NotchMetrics.canvasSize(notch: notchSize, tallestPage: 0)
         self.services = services
         shelf = services.shelf
         media = services.media
         extensions = services.extensions
         headphones = services.headphones
         geometry = NotchMetrics.closed(notchSize)
-        if services.isStarted { extensionPages = Self.pages(of: extensions) }
+        if services.isStarted {
+            extensionPages = Self.pages(of: extensions)
+            canvasSize = requiredCanvas
+        }
         // A paused track can add a destination without changing the wings.
         media.$track.map { $0 != nil }.removeDuplicates().dropFirst()
             .receive(on: DispatchQueue.main)
@@ -210,7 +218,7 @@ final class NotchViewModel: ObservableObject {
         case .open:
             if page == .media { return NotchMetrics.media(notchSize) }
             if let ext = extensionPages.first(where: { $0.page == page }) {
-                return NotchMetrics.extensionPage(contentHeight: ext.descriptor.contentHeight, notch: notchSize)
+                return NotchMetrics.extensionPage(contentHeight: min(pageLimit, ext.descriptor.contentHeight), notch: notchSize)
             }
             return NotchMetrics.shelf
         }
@@ -233,8 +241,11 @@ final class NotchViewModel: ObservableObject {
     private static func pages(of extensions: ExtensionManager) -> [ExtensionPage] {
         extensions.pageProviders.flatMap { id, provider in
             provider.pages.map { descriptor in
-                ExtensionPage(page: .extensionPage(id, descriptor.id), extensionID: id,
-                              descriptor: descriptor, provider: provider)
+                var descriptor = descriptor
+                let height = descriptor.contentHeight
+                descriptor.contentHeight = height.isFinite ? max(0, height) : 0
+                return ExtensionPage(page: .extensionPage(id, descriptor.id), extensionID: id,
+                                     descriptor: descriptor, provider: provider)
             }
         }
     }
@@ -269,8 +280,15 @@ final class NotchViewModel: ObservableObject {
 
     private static let pillsSpring = Animation.spring(response: 0.38, dampingFraction: 0.78)
 
-    func updateNotchSize(_ size: CGSize) {
+    private var requiredCanvas: CGSize {
+        let tallest = extensionPages.map { $0.descriptor.contentHeight }.max() ?? 0
+        return NotchMetrics.canvasSize(notch: notchSize, tallestPage: min(pageLimit, tallest))
+    }
+
+    func updateNotchSize(_ size: CGSize, availableHeight: CGFloat) {
         notchSize = size
+        pageLimit = NotchMetrics.pageLimit(notch: size, availableHeight: availableHeight)
+        canvasSize = requiredCanvas
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { render(nil) }
@@ -592,7 +610,18 @@ final class NotchViewModel: ObservableObject {
         if !destinations.contains(page) {
             page = .shelf
         }
-        render(surface == .open ? Motion.open : nil)
+        // Grow before the spring starts. Keep the outgoing page's room until
+        // the morph finishes, even if a provider removes its tallest page.
+        let size = requiredCanvas
+        if size.height > canvasSize.height { canvasSize = size }
+        var transaction = Transaction()
+        if size.height < canvasSize.height {
+            transaction.addAnimationCompletion(criteria: .removed) { [weak self] in
+                guard let self, requiredCanvas == size else { return }
+                canvasSize = size
+            }
+        }
+        withTransaction(transaction) { render(surface == .open ? Motion.open : nil) }
     }
 
     private func setMediaActive(_ active: Bool) {

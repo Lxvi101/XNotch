@@ -76,16 +76,16 @@ struct DestinationPills: View {
                     if grid.iconOnly && info.badge > 0 { PageBadge(count: info.badge) }
                 }
                 .animation(Motion.reduceMotion ? nil : Motion.track, value: selected)
-                .position(x: NotchMetrics.canvasSize.width / 2 + frame.midX, y: frame.midY)
+                .position(x: grid.geometry.width / 2 + frame.midX, y: frame.midY)
             }
             if let frame = grid.moreFrame {
                 Text("+\(grid.overflow)")
                     .font(.system(size: 11, weight: .bold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.8))
-                    .position(x: NotchMetrics.canvasSize.width / 2 + frame.midX, y: frame.midY)
+                    .position(x: grid.geometry.width / 2 + frame.midX, y: frame.midY)
             }
         }
-        .frame(width: NotchMetrics.canvasSize.width, height: NotchMetrics.canvasSize.height, alignment: .topLeading)
+        .frame(width: grid.geometry.width, height: grid.geometry.height, alignment: .topLeading)
     }
 }
 

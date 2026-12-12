@@ -32,11 +32,13 @@ final class NotchWindowController {
     init(screen: NSScreen, services: NotchServices) {
         self.screen = screen
         dragDetector = services.dragDetector
-        model = NotchViewModel(notchSize: Self.notchSize(on: screen), services: services)
-        window = NotchWindow(contentRect: Self.canvasFrame(on: screen))
+        model = NotchViewModel(notchSize: Self.notchSize(on: screen),
+                               availableHeight: screen.frame.maxY - screen.visibleFrame.minY, services: services)
+        window = NotchWindow(contentRect: Self.canvasFrame(on: screen, size: model.canvasSize))
 
-        container = NotchContainerView(frame: NSRect(origin: .zero, size: NotchMetrics.canvasSize))
+        container = NotchContainerView(frame: NSRect(origin: .zero, size: model.canvasSize))
         let host = NotchHostingView(rootView: NotchShellView(model: model))
+        host.sizingOptions = []
         host.frame = container.bounds
         host.autoresizingMask = [.width, .height]
         container.addSubview(host)
@@ -55,6 +57,18 @@ final class NotchWindowController {
 
         model.objectWillChange
             .sink { [weak self] _ in self?.quietZone = nil }
+            .store(in: &cancellables)
+        model.$canvasSize.removeDuplicates().dropFirst()
+            .sink { [weak self] size in
+                guard let self else { return }
+                window.setFrame(Self.canvasFrame(on: self.screen, size: size), display: true)
+            }
+            .store(in: &cancellables)
+        model.$geometry.removeDuplicates().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, !dragDetector.isContentDragging else { return }
+                updateMouseAcceptance(NSEvent.mouseLocation)
+            }
             .store(in: &cancellables)
         model.$surface
             .filter { $0 != .open }
@@ -85,21 +99,24 @@ final class NotchWindowController {
         NotchMetrics.notchSize(on: screen, drawnHeight: Preferences.shared.drawnNotchHeight)
     }
 
-    private static func canvasFrame(on screen: NSScreen) -> NSRect {
-        let size = NotchMetrics.canvasSize
+    private static func canvasFrame(on screen: NSScreen, size: CGSize) -> NSRect {
         return NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
                       width: size.width, height: size.height)
     }
 
     /// Follows its display through resolution and arrangement changes, or onto another one.
     func move(to next: NSScreen) {
-        let frame = Self.canvasFrame(on: next)
+        let availableHeight = next.frame.maxY - next.visibleFrame.minY
         let size = Self.notchSize(on: next)
         screen = next
         quietZone = nil
-        guard frame != window.frame || size != model.notchSize else { return }
-        window.setFrame(frame, display: true)
-        model.updateNotchSize(size)
+        let limit = NotchMetrics.pageLimit(notch: size, availableHeight: availableHeight)
+        if size != model.notchSize || limit != model.pageLimit {
+            model.updateNotchSize(size, availableHeight: availableHeight)
+        }
+        let frame = Self.canvasFrame(on: next, size: model.canvasSize)
+        if frame != window.frame { window.setFrame(frame, display: true) }
+        updateMouseAcceptance(NSEvent.mouseLocation)
         model.eyes.anchor = Self.eyesAnchor(on: next, notch: model.notchSize)
     }
 
@@ -229,7 +246,7 @@ final class NotchWindowController {
     /// event should continue to the window.
     private func handleSecondaryClick(_ event: NSEvent) -> Bool {
         guard event.window === window, model.surface != .dropZone,
-              interactionRect.contains(NSEvent.mouseLocation), let content = window.contentView else { return true }
+              acceptsMouse(at: NSEvent.mouseLocation), let content = window.contentView else { return true }
         var view = content.hitTest(event.locationInWindow)
         while let current = view {
             if current is NotchContextMenuView || current is ShelfItemInteractionView { return true }
@@ -267,11 +284,10 @@ final class NotchWindowController {
         } else {
             pointerWasFar = false
         }
-        let inside = interactionRect.contains(point)
 
         switch event.type {
         case .leftMouseDown:
-            if inside {
+            if acceptsMouse(at: point) {
                 model.pointerEntered()
                 if model.pillsActive, model.destinationGrid.moreFrame?.contains(gridPoint(point)) == true,
                    let content = window.contentView {
@@ -323,7 +339,22 @@ final class NotchWindowController {
                                 height: resting.height + 8).contains(point)
             model.updatePillHighlight(pill: pill(at: point), onBody: onBody, onMediaGlyph: isOnMediaGlyph(point))
         }
-        let ignores = !interactionRect.contains(point)
+        updateMouseAcceptance(point)
+    }
+
+    private func acceptsMouse(at point: NSPoint) -> Bool {
+        guard interactionRect.contains(point) else { return false }
+        // Keep the closed hover and drop targets forgiving. On open pages,
+        // clicks in the transparent margins and rounded corners pass through.
+        guard model.surface == .open else { return true }
+        let shell = model.targetGeometry
+        let shape = NotchShape(topCornerRadius: shell.topCornerRadius, bottomRadius: shell.bottomRadius)
+        let bounds = CGRect(x: -shell.outerWidth / 2, y: 0, width: shell.outerWidth, height: shell.height)
+        return shape.path(in: bounds).contains(gridPoint(point))
+    }
+
+    private func updateMouseAcceptance(_ point: NSPoint) {
+        let ignores = isOnFullscreenSpace || model.isPresentingOnboarding || !acceptsMouse(at: point)
         if window.ignoresMouseEvents != ignores { window.ignoresMouseEvents = ignores }
     }
 

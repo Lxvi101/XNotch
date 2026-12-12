@@ -38,7 +38,6 @@ struct VitalsPage: View {
 
     static let space = "vitals.tiles"
 
-    /// The canvas is 260 pt tall, notch and padding included: stay inside it.
     static let maxHeight: CGFloat = 208
     static let tilesHeight: CGFloat = 98
 
