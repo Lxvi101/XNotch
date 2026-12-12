@@ -5,20 +5,30 @@ cd "${0:A:h}"
 root="$HOME/Library/Application Support/XNotch/mcp"
 label=dev.levi.XNotch.MCP
 plist="$HOME/Library/LaunchAgents/$label.plist"
+if [[ ! -x ./xnotch-mcp || ! -x ./xnotch-mcp-shim ]]; then
+    echo "Build MCP Hub first, or use the installer bundled with XNotch." >&2
+    exit 1
+fi
 mkdir -p "$root" "${plist:h}"
 chmod 700 "$root"
-python3.12 -m venv "$root/env"
-"$root/env/bin/python" -m pip install -r requirements.txt
-clang -Os shim.c -o "$root/xnotch-mcp"
-clang -Os -dynamiclib -fblocks -framework Security -Wno-deprecated-declarations native.c -o "$root/native.dylib"
-cp *.py "$root/"
-"$root/env/bin/python" - "$root" "$plist" "$label" <<'PY'
-import os,plistlib,sys
-root,path,label=sys.argv[1:]
-with open(path,'wb') as f:
-    plistlib.dump(dict(Label=label,ProgramArguments=[root+'/env/bin/python',root+'/daemon.py'],
-                       EnvironmentVariables=dict(PATH=os.environ['PATH']),RunAtLoad=True,
-                       KeepAlive=True,ThrottleInterval=10,StandardErrorPath=root+'/errors.log'),f)
-PY
+install -m 700 ./xnotch-mcp "$root/xnotch-mcp.new"
+install -m 700 ./xnotch-mcp-shim "$root/xnotch-mcp-shim.new"
+tmp=$(mktemp "$plist.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+plutil -create xml1 "$tmp"
+plutil -insert Label -string "$label" "$tmp"
+plutil -insert ProgramArguments -array "$tmp"
+plutil -insert ProgramArguments.0 -string "$root/xnotch-mcp" "$tmp"
+plutil -insert ProgramArguments.1 -string daemon "$tmp"
+plutil -insert EnvironmentVariables -dictionary "$tmp"
+plutil -insert EnvironmentVariables.PATH -string "$PATH" "$tmp"
+plutil -insert RunAtLoad -bool true "$tmp"
+plutil -insert KeepAlive -bool true "$tmp"
+plutil -insert ThrottleInterval -integer 10 "$tmp"
+plutil -insert StandardErrorPath -string "$root/errors.log" "$tmp"
+plutil -lint "$tmp"
 launchctl bootout "gui/$UID/$label" 2>/dev/null || true
+mv "$root/xnotch-mcp.new" "$root/xnotch-mcp"
+mv "$root/xnotch-mcp-shim.new" "$root/xnotch-mcp-shim"
+mv "$tmp" "$plist"
 launchctl bootstrap "gui/$UID" "$plist"
