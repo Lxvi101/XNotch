@@ -622,7 +622,14 @@ impl Hub {
             }
             servers.push(json!({"name":name,"state":state,"cpu":cpu,"rss":rss,"calls":calls,"enabled":enabled(opts),"until":opts["until"].as_f64().unwrap_or(0.),"tools":tools}));
         }
-        json!({"servers":servers,"asks":s.asks.values().map(|(v,_)|v).collect::<Vec<_>>(),"activity":s.activity})
+        // Each connected client is one agent session (Claude Code, Codex, ...); `idle` is
+        // seconds since its last tool call or connect, so the notch can tell busy from waiting.
+        let agents = s
+            .clients
+            .values()
+            .map(|c| json!({"name":c.name(),"idle":c.last.lock().unwrap().elapsed().as_secs()}))
+            .collect::<Vec<_>>();
+        json!({"servers":servers,"asks":s.asks.values().map(|(v,_)|v).collect::<Vec<_>>(),"activity":s.activity,"agents":agents})
     }
 }
 fn blocked() -> anyhow::Error {

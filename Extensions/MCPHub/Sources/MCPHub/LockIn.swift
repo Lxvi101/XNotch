@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 import SwiftUI
 
 @MainActor
@@ -12,7 +13,8 @@ final class LockIn: ObservableObject {
     @Published var freeze = "" { didSet { defaults?.set(freeze, forKey: "freeze") } }
     var setHubLock: ((Bool) -> Void)?
     private var defaults: UserDefaults?
-    private var caffeine: Process?
+    /// Native idle-sleep assertion, held in-process. The kernel drops it if XNotch exits.
+    private var sleepAssertion: IOPMAssertionID?
     private var observer: NSObjectProtocol?
     private let overlay = Overlay()
     private var pending: [(NSRunningApplication, URL)] = []
@@ -59,14 +61,13 @@ final class LockIn: ObservableObject {
         baseline = MemorySample.used()
         overlay.play()
         setHubLock?(true)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-        process.arguments = ["-i", "-w", String(getpid())]
-        do {
-            try process.run()
-            caffeine = process
+        var assertion = IOPMAssertionID(0)
+        if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                                       IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                       "XNotch Lock-in" as CFString, &assertion) == kIOReturnSuccess {
+            sleepAssertion = assertion
             changes.append("Idle sleep prevented")
-        } catch { changes.append("Could not prevent idle sleep") }
+        } else { changes.append("Could not prevent idle sleep") }
 
         if simulators {
             recovery?.enter { [weak self] line in
@@ -159,8 +160,8 @@ final class LockIn: ObservableObject {
         check?.cancel()
         overlay.stop()
         setHubLock?(false)
-        if let caffeine, caffeine.isRunning { caffeine.terminate() }
-        caffeine = nil
+        if let sleepAssertion { IOPMAssertionRelease(sleepAssertion) }
+        sleepAssertion = nil
         recordTerminations()
         pending.removeAll()
         restore()

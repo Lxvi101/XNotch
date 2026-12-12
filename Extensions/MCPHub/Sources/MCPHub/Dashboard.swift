@@ -29,8 +29,9 @@ struct Dashboard: View {
                 HStack(spacing: 7) {
                     Image(systemName: "waveform").foregroundStyle(.mint)
                         .symbolEffect(.pulse, value: model.pulse)
-                    Text("\(snapshot.running) running").bold()
-                    Text("·  \(snapshot.servers.reduce(0) { $0 + $1.calls }) calls today").foregroundStyle(.secondary)
+                    Text("\(snapshot.agentCount) \(snapshot.agentCount == 1 ? "agent" : "agents")").bold()
+                    Text("·  \(snapshot.running) servers running  ·  \(snapshot.servers.reduce(0) { $0 + $1.calls }) calls today")
+                        .foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
                     LockButton(lock: model.lock)
                 }

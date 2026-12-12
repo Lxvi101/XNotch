@@ -19,9 +19,20 @@ From the repository root run
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-Extensions/MCPHub/prepare.sh
+CODE_SIGN_IDENTITY='Developer ID Application: Levi Dan Berger (59UPSTU6WZ)' Extensions/MCPHub/prepare.sh
 zsh Extensions/MCPHub/Resources/Hub/install.sh
 ```
+
+Sign with the Developer ID. Keychain items trust the signing requirement of
+the binary that created them. An ad-hoc signature changes with every build,
+so an ad-hoc daemon stalls at start on one Keychain prompt per server after
+each update. `prepare.sh` gives both binaries fixed identifiers
+(`dev.levi.XNotch.MCP`, `dev.levi.XNotch.MCP.shim`), so a Developer ID build
+keeps access across updates. Items written by an earlier ad-hoc build need one
+re-import with the signed binary.
+
+Installing restarts the daemon. Agent sessions connected through the relay
+lose their MCP connection and need a restart; the relay doesn't reconnect.
 
 ## Migrate once
 

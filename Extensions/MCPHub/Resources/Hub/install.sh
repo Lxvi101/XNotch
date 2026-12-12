@@ -28,7 +28,14 @@ plutil -insert ThrottleInterval -integer 10 "$tmp"
 plutil -insert StandardErrorPath -string "$root/errors.log" "$tmp"
 plutil -lint "$tmp"
 launchctl bootout "gui/$UID/$label" 2>/dev/null || true
+# bootout returns before the old job is gone; bootstrapping too early fails with
+# "Bootstrap failed: 5" and leaves the hub stopped.
+for _ in {1..50}; do launchctl print "gui/$UID/$label" >/dev/null 2>&1 || break; sleep 0.1; done
 mv "$root/xnotch-mcp.new" "$root/xnotch-mcp"
 mv "$root/xnotch-mcp-shim.new" "$root/xnotch-mcp-shim"
 mv "$tmp" "$plist"
-launchctl bootstrap "gui/$UID" "$plist"
+for attempt in 1 2 3; do
+    launchctl bootstrap "gui/$UID" "$plist" && break
+    (( attempt == 3 )) && { echo "Could not start the hub; run: launchctl bootstrap gui/$UID '$plist'" >&2; exit 1; }
+    sleep 1
+done

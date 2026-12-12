@@ -156,8 +156,12 @@ async fn session_and_pressure() {
     let y = h.handle(b.clone(), call("2")).await;
     assert_ne!(x["result"]["pid"], y["result"]["pid"]);
     assert!(h.trim(true).is_empty());
+    let agents = h.status()["agents"].as_array().unwrap().len();
+    assert_eq!(agents, 2);
     h.disconnect(&b.id);
     assert!(h.client(&b.id).is_none());
+    assert_eq!(h.status()["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(h.status()["agents"][0]["name"], "fixture");
 }
 #[tokio::test]
 async fn cap_and_idle() {
