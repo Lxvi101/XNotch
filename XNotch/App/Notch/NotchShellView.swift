@@ -19,20 +19,14 @@ struct NotchShellView: View {
 
     var body: some View {
         let destinations = model.destinationInfos
-        ZStack(alignment: .top) {
-            shell(destinations: destinations)
-            DestinationPills(reveal: model.pillsReveal, travel: model.pillsTravel,
-                             destinations: destinations, highlighted: model.highlightedPill,
-                             restingHeight: model.restingGeometry.height, notchSize: model.notchSize,
-                             iconOnly: model.pillsIconOnly)
-        }
-        .frame(width: NotchMetrics.canvasSize.width, height: NotchMetrics.canvasSize.height, alignment: .top)
-        .opacity(model.isPresentingOnboarding ? 0 : 1)
-        .environment(\.isNotchSurfaceVisible, model.isOnScreen)
-        .coordinateSpace(name: Self.canvasSpace)
-        .onPreferenceChange(ShelfTileFramesKey.self) { frames in
-            MainActor.assumeIsolated { model.tileFrames = frames }
-        }
+        shell(destinations: destinations)
+            .frame(width: NotchMetrics.canvasSize.width, height: NotchMetrics.canvasSize.height, alignment: .top)
+            .opacity(model.isPresentingOnboarding ? 0 : 1)
+            .environment(\.isNotchSurfaceVisible, model.isOnScreen)
+            .coordinateSpace(name: Self.canvasSpace)
+            .onPreferenceChange(ShelfTileFramesKey.self) { frames in
+                MainActor.assumeIsolated { model.tileFrames = frames }
+            }
     }
 
     private func shell(destinations: [PageInfo]) -> some View {
@@ -98,6 +92,10 @@ struct NotchShellView: View {
                                 notchSize: model.notchSize, artwork: media.artwork, artworkGlow: media.artworkGlow,
                                 accent: media.accent, isPlaying: media.track?.isPlaying ?? false,
                                 wingIndicator: model.musicWingIndicator, onArtworkTap: model.openMediaApp)
+            DestinationPills(grid: model.destinationGrid, destinations: destinations,
+                             highlighted: model.highlightedPill)
+                .reveal(model.pillsReveal, hiddenScale: 0.96, maxBlur: 4, travel: -8, unmountsWhenHidden: true)
+                .allowsHitTesting(false)
             if destinations.count > 1 {
                 openHeader(destinations)
                     .reveal(model.openReveal, hiddenScale: 0.9, maxBlur: 6, travel: -4, unmountsWhenHidden: true)
@@ -107,7 +105,7 @@ struct NotchShellView: View {
     }
 
     private func openHeader(_ destinations: [PageInfo]) -> some View {
-        PageSwitcher(pages: destinations, page: model.page, notchSize: model.notchSize, onSelect: model.selectPage,
+        PageSwitcher(allPages: destinations, page: model.page, notchSize: model.notchSize, onSelect: model.selectPage,
                      onMove: model.movePage)
     }
 }

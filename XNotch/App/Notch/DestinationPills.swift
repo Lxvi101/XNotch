@@ -12,104 +12,99 @@ enum PillLabels {
     }
 }
 
-/// Pills that drop out from under the closed notch on hover and name where a
-/// click goes. On open they fly up into the header and dissolve into the page
-/// switcher, so the destination you picked is where you land.
-struct DestinationPills: View, Animatable {
-    var reveal: CGFloat
-    var travel: CGFloat
-    let destinations: [PageInfo]
-    let highlighted: OpenPage?
-    let restingHeight: CGFloat
-    let notchSize: CGSize
+/// Shared by the shell, drawing and AppKit hit testing. Coordinates are
+/// relative to the camera's top centre. Leave the entire resting surface free.
+struct DestinationGrid {
+    let geometry: NotchShellGeometry
+    let frames: [CGRect]
     let iconOnly: Bool
+    let overflow: Int
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(reveal, travel) }
-        set {
-            reveal = newValue.first
-            travel = newValue.second
+    init(count: Int, resting: NotchShellGeometry, iconOnly: Bool) {
+        self.iconOnly = iconOnly
+        let capacity = iconOnly ? 6 : 4
+        let slots = min(count, capacity * 3)
+        overflow = count > slots ? count - slots + 1 : 0
+        let rows = max(1, (slots + capacity - 1) / capacity)
+        let columns = max(1, (slots + rows - 1) / rows)
+        let pitch: CGFloat = iconOnly ? 40 : 102
+        var shell = resting
+        shell.width = max(shell.width, CGFloat(columns) * pitch + 24)
+        shell.height += CGFloat(rows) * 32 + 6
+        shell.bottomRadius = max(19, shell.bottomRadius)
+        geometry = shell
+        frames = (0..<slots).map { index in
+            let row = index / columns
+            let length = min(columns, slots - row * columns)
+            let x = (CGFloat(index % columns) - CGFloat(length) / 2) * pitch
+            return CGRect(x: x, y: resting.height + CGFloat(row) * 32, width: pitch, height: 32)
         }
     }
 
-    /// Each later pill starts this much later in the reveal, which staggers
-    /// them in and, run backwards, out.
-    private let stagger: CGFloat = 0.16
+    var moreFrame: CGRect? { overflow > 0 ? frames.last : nil }
+}
+
+struct DestinationPills: View {
+    let grid: DestinationGrid
+    let destinations: [PageInfo]
+    let highlighted: OpenPage?
 
     var body: some View {
-        let mid = NotchMetrics.canvasSize.width / 2
-        let frames = PillLayout.frames(count: destinations.count, below: restingHeight, iconOnly: iconOnly)
-        let t = travel.clamped()
-        let delayStep = destinations.count > 1 ? min(stagger, 0.4 / CGFloat(destinations.count - 1)) : 0
-
+        let visible = destinations.prefix(destinations.count - grid.overflow)
         ZStack(alignment: .topLeading) {
-            if reveal > 0.001 && t < 0.999 {
-                ForEach(Array(destinations.enumerated()), id: \.element.id) { index, info in
-                    let delay = delayStep * CGFloat(index)
-                    let r = ((reveal - delay) / (1 - delay)).clamped()
-                    let tucked = 1 - r
-                    let segment = PillLayout.segmentFrame(index: index, count: destinations.count, notch: notchSize)
-                    let frame = frames[index].lerp(to: segment, t)
-
-                    DestinationPill(info: info, isHighlighted: highlighted == info.page, iconOnly: iconOnly,
-                                    labelOpacity: Double(1 - (t * 2.2).clamped()))
-                        .frame(width: frame.width, height: frame.height)
-                        .scaleEffect(0.72 + 0.28 * r, anchor: .top)
-                        .blur(radius: r.revealBlur(6))
-                        .opacity(Double(r.smoothstep * (1 - t)))
-                        .position(x: mid + frame.midX, y: frame.midY - 16 * tucked)
+            ForEach(Array(visible.enumerated()), id: \.element.id) { index, info in
+                let frame = grid.frames[index]
+                let selected = highlighted == info.page
+                HStack(spacing: 5) {
+                    Image(systemName: info.symbol)
+                        .drawingGroup()
+                    if !grid.iconOnly {
+                        Text(info.title).lineLimit(1).minimumScaleFactor(0.85)
+                        if info.badge > 0 {
+                            Text(info.badge > 99 ? "99+" : String(info.badge))
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(KitStyle.green).fixedSize()
+                        }
+                    }
                 }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(selected ? 1 : 0.64))
+                .padding(.horizontal, 5)
+                .frame(width: frame.width - 4, height: 26)
+                .background(.white.opacity(selected ? 0.16 : 0), in: Capsule())
+                .overlay(alignment: .topTrailing) {
+                    if grid.iconOnly && info.badge > 0 { PageBadge(count: info.badge) }
+                }
+                .animation(Motion.reduceMotion ? nil : Motion.track, value: selected)
+                .position(x: NotchMetrics.canvasSize.width / 2 + frame.midX, y: frame.midY)
+            }
+            if let frame = grid.moreFrame {
+                Text("+\(grid.overflow)")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .position(x: NotchMetrics.canvasSize.width / 2 + frame.midX, y: frame.midY)
             }
         }
         .frame(width: NotchMetrics.canvasSize.width, height: NotchMetrics.canvasSize.height, alignment: .topLeading)
-        .allowsHitTesting(false)
     }
 }
 
-private struct DestinationPill: View {
-    let info: PageInfo
-    let isHighlighted: Bool
-    let iconOnly: Bool
-    let labelOpacity: Double
+struct PageBadge: View {
+    let count: Int
 
     var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: info.symbol)
-                .font(.system(size: 11, weight: .semibold))
-            if !iconOnly {
-                Text(info.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .opacity(labelOpacity)
-                if info.badge > 0 {
-                    Text("\(info.badge)")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundStyle(KitStyle.green)
-                        .opacity(labelOpacity)
-                }
-            }
-        }
-        .fixedSize()
-        .foregroundStyle(.white.opacity(isHighlighted ? 1 : 0.62))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            Capsule()
-                .fill(.black)
-                .overlay(Capsule().fill(.white.opacity(isHighlighted ? 0.16 : 0)))
-                .overlay(Capsule().strokeBorder(.white.opacity(isHighlighted ? 0.18 : 0.09), lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-        }
-        .overlay(alignment: .topTrailing) {
-            if iconOnly && info.badge > 0 {
-                Circle()
-                    .fill(KitStyle.green)
-                    .frame(width: 7, height: 7)
-                    .overlay(Circle().strokeBorder(.black, lineWidth: 1.5))
-                    .offset(x: 1, y: -1)
-                    .opacity(labelOpacity)
-            }
-        }
-        .scaleEffect(isHighlighted ? 1.06 : 1)
-        .animation(Motion.content, value: isHighlighted)
+        Text(count > 99 ? "99+" : String(count))
+            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 3)
+            .frame(minWidth: 13, minHeight: 13)
+            .background(KitStyle.green, in: Capsule())
+            .fixedSize()
+            .contentTransition(.numericText())
+            .offset(x: 2, y: -2)
     }
+}
+
+extension PageInfo {
+    var menuTitle: String { badge > 0 ? "\(title)  ·  \(badge)" : title }
 }

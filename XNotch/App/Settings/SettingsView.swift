@@ -304,9 +304,9 @@ private struct NotchPane: View {
             Section {
                 Toggle(isOn: $preferences.showsDestinationPills) {
                     Text("Show destinations on hover")
-                    Text("Pills under the notch name where a click will take you. Click one to go straight there.")
+                    Text("Hover over the notch to see your pages. Click a destination to open it.")
                 }
-                Picker("Pills show", selection: Binding(
+                Picker("Destinations show", selection: Binding(
                     get: { PillLabels.iconOnly(preferences, extensions) },
                     set: { preferences.pillsIconOnlyChoice = $0 }
                 )) {
@@ -364,7 +364,7 @@ private struct NotchPane: View {
             } header: {
                 Text("Pages")
             } footer: {
-                Text("Drag to reorder, or drag the icons in the open notch. Drag a page below Hidden to take it out of the pills and the open notch. Music and the tray always stay. The first four sit left of the camera, the rest on its right. Music only shows while something plays.")
+                Text("Drag to reorder or move a page below Hidden. The tray and Music stay in the list. Music appears only during playback. In the open notch, use the menu on the right for extra pages or press Control-Tab to cycle through them.")
                     .foregroundStyle(.secondary)
             }
             MusicSections(preferences: preferences, media: media)

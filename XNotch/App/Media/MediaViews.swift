@@ -137,7 +137,15 @@ struct MediaPlayerPage: View {
 /// Drag a segment to rearrange the pages: it lifts and follows the pointer
 /// one to one, the others make way, and it settles where it's let go.
 struct PageSwitcher: View {
-    let pages: [PageInfo]
+    let allPages: [PageInfo]
+    // Keep the trailing wing clear of the tray actions and music visualizer.
+    private var pages: [PageInfo] {
+        hasOverflow ? Array(allPages.prefix(PillLayout.maxLeading)) : allPages
+    }
+    private var hasOverflow: Bool {
+        allPages.count > PillLayout.maxLeading + (notchSize.width <= 210 ? 2 : 1)
+    }
+    private var overflow: ArraySlice<PageInfo> { allPages.dropFirst(pages.count) }
     let page: OpenPage
     let notchSize: CGSize
     let onSelect: (OpenPage) -> Void
@@ -189,17 +197,48 @@ struct PageSwitcher: View {
         let arranged = arranged
         ZStack(alignment: .topLeading) {
             groups
-            if drag?.page != page { indicator }
+            if drag?.page != page && pages.contains(where: { $0.page == page }) { indicator }
+            if hasOverflow { overflowButton }
             segments(arranged)
         }
         .frame(width: Self.headerWidth, height: notchSize.height, alignment: .topLeading)
         .coordinateSpace(name: Self.space)
         .onAppear { setEdges(for: page, from: nil) }
+        .onChange(of: notchSize) { _, _ in setEdges(for: page, from: nil) }
         .onChange(of: page) { old, new in setEdges(for: new, from: old) }
         .onChange(of: arranged.map(\.page)) { _, _ in
             if drag != nil { Haptics.tap() }
             withAnimation(Motion.content) { setEdges(for: page, from: nil) }
         }
+    }
+
+    private var overflowButton: some View {
+        let active = overflow.first { $0.page == page }
+        return HStack(spacing: 4) {
+            Image(systemName: active?.symbol ?? "square.grid.2x2.fill")
+                .drawingGroup()
+            Text("+\(overflow.count)").monospacedDigit()
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(.white.opacity(active == nil ? 0.7 : 1))
+        .frame(width: 48, height: 24)
+        .background(.white.opacity(active == nil ? 0.08 : 0.2), in: Capsule())
+        .overlay(alignment: .topTrailing) {
+            if let active, active.badge > 0 {
+                PageBadge(count: active.badge)
+            } else if overflow.contains(where: { $0.badge > 0 }) {
+                Circle().fill(KitStyle.green).frame(width: 6, height: 6)
+            }
+        }
+        .notchMenu {
+            overflow.map { info in
+                .action((info.page == page ? "✓  " : "") + info.menuTitle, symbol: info.symbol) {
+                    onSelect(info.page)
+                }
+            }
+        }
+        .help(active?.title ?? "More pages")
+        .offset(x: Self.headerWidth / 2 + notchSize.width / 2 + 8, y: (notchSize.height - 24) / 2)
     }
 
     private var groups: some View {
@@ -247,14 +286,7 @@ struct PageSwitcher: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     if info.badge > 0 {
-                        Text("\(info.badge)")
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 3.5)
-                            .frame(minWidth: 13, minHeight: 13)
-                            .background(Capsule().fill(Color(red: 0.36, green: 0.9, blue: 0.56)))
-                            .contentTransition(.numericText())
-                            .offset(x: 2, y: -3)
+                        PageBadge(count: info.badge)
                     }
                 }
                 .scaleEffect(isDragged ? 1.18 : 1)
@@ -263,6 +295,9 @@ struct PageSwitcher: View {
                 .animation(Motion.content, value: page)
         }
         .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(info.menuTitle)
+        .accessibilityAddTraits(page == info.page ? .isSelected : [])
+        .help(info.menuTitle)
         // Takes over only once the pointer has moved, so a click still switches pages.
         .highPriorityGesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.space))
@@ -294,7 +329,7 @@ struct PageSwitcher: View {
         let segment = frame(of: index(of: target))
         let minX = segment.minX
         let maxX = segment.maxX
-        guard let old, old != target else {
+        guard !Motion.reduceMotion, let old, old != target, pages.contains(where: { $0.page == old }) else {
             leading = minX
             trailing = maxX
             return

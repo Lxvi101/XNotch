@@ -46,25 +46,10 @@ enum MediaLayout {
     }
 }
 
-/// Destination pills under the closed notch, and the page-switcher segments
-/// they hand off to when the notch opens. Same coordinate space as `MediaLayout`.
+/// Open header segments, measured from the camera centre.
 enum PillLayout {
-    static let height: CGFloat = 26
-    static let gap: CGFloat = 6
-    static let topGap: CGFloat = 9
     static let segmentHeight: CGFloat = 22
     private static let switcherMinX = -MediaLayout.openWidth / 2 + MediaLayout.inset - 2
-
-    static func width(iconOnly: Bool) -> CGFloat { iconOnly ? 36 : 80 }
-
-    static func frames(count: Int, below height: CGFloat, iconOnly: Bool) -> [CGRect] {
-        let width = width(iconOnly: iconOnly)
-        let total = CGFloat(count) * width + CGFloat(max(count - 1, 0)) * gap
-        return (0..<count).map { index in
-            CGRect(x: -total / 2 + CGFloat(index) * (width + gap), y: height + topGap,
-                   width: width, height: Self.height)
-        }
-    }
 
     /// Pages left of the camera. The rest continue on its right, where they'd
     /// otherwise have run under the camera housing.
