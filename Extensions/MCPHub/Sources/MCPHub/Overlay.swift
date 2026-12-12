@@ -52,7 +52,7 @@ final class Overlay {
     private var retiring: [NSPanel] = []
     private var outro: Task<Void, Never>?
 
-    func start(still: Bool, aurora: Bool, fixture: CGImage? = nil) {
+    func start(still: Bool, fixture: CGImage? = nil) {
         stop(immediate: true)
         let reduced = still || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !reduced && fixture == nil { Self.explainCapture() }
@@ -61,10 +61,10 @@ final class Overlay {
             Task { @MainActor in
                 guard let self, self.observer != nil else { return }
                 self.clear()
-                self.present(reduced: reduced, aurora: aurora, intro: false, fixture: nil)
+                self.present(reduced: reduced, intro: false, fixture: nil)
             }
         }
-        present(reduced: reduced, aurora: aurora, intro: !reduced, fixture: fixture)
+        present(reduced: reduced, intro: !reduced, fixture: fixture)
     }
 
     private static func explainCapture() {
@@ -79,8 +79,8 @@ final class Overlay {
         if alert.runModal() == .alertFirstButtonReturn { _ = CGRequestScreenCaptureAccess() }
     }
 
-    private func present(reduced: Bool, aurora: Bool, intro: Bool, fixture: CGImage?) {
-        animatedAurora = aurora && !reduced
+    private func present(reduced: Bool, intro: Bool, fixture: CGImage?) {
+        animatedAurora = !reduced
         visibility = Visibility()
         for screen in NSScreen.screens {
             let frame = screen.frame
@@ -115,13 +115,9 @@ final class Overlay {
                     try? await Task.sleep(for: .seconds(delay))
                 }
                 guard !Task.isCancelled else { return }
-                if aurora {
-                    let glow = NSHostingView(rootView: AuroraEdge(state: visibility, animated: !reduced, intro: intro))
-                    glow.frame = view.bounds
-                    view.addSubview(glow)
-                } else {
-                    Self.border(view, texture: Self.embers(), still: reduced)
-                }
+                let glow = NSHostingView(rootView: AuroraEdge(state: visibility, animated: !reduced, intro: intro))
+                glow.frame = view.bounds
+                view.addSubview(glow)
                 if let wave {
                     while !Task.isCancelled && !wave.finished {
                         try? await Task.sleep(for: .milliseconds(16))
@@ -168,75 +164,6 @@ final class Overlay {
         config.height = config.width * display.height / display.width
         config.showsCursor = false
         return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    }
-
-    static func embers() -> CGImage? {
-        let w = 1024, h = 40
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        // Periodic value noise keeps the seam invisible as the strip slides.
-        var rng: UInt32 = 947
-        let values = (0..<w).map { _ -> Double in
-            rng = 1664525 &* rng &+ 1013904223
-            return Double(rng) / Double(UInt32.max)
-        }
-        func noise(_ x: Double, _ scale: Int) -> Double {
-            let t = x / Double(scale)
-            let i = Int(floor(t)), f = t - floor(t)
-            let a = values[i & (w/scale - 1)], b = values[(i+1) & (w/scale - 1)]
-            return a + (b-a)*f*f*(3-2*f)
-        }
-        for y in 0..<h {
-            for x in 0..<w {
-                let v = Double(y)/Double(h)
-                let u = Double(x) + 10*v*sin(Double(x)*0.043 + 4*v)
-                let n = 0.5*noise(u, 64) + 0.32*noise(u, 16) + 0.18*noise(u, 4)
-                let heat = max(0, 1-v/(0.12+0.9*n*n))
-                let alpha = (0.32*heat*heat + 0.25*exp(-v*30)) * (0.55+n*0.45)
-                let i = 4*(y*w+x)
-                bytes[i] = UInt8(255*alpha)
-                bytes[i+1] = UInt8((45+125*heat*heat)*alpha)
-                bytes[i+2] = UInt8(44*alpha)
-                bytes[i+3] = bytes[i]
-            }
-        }
-        return ctx.makeImage()
-    }
-
-    static func border(_ view: NSView, texture: CGImage?, still: Bool) {
-        let w = view.bounds.width, h = view.bounds.height
-        for (i, point) in [CGPoint(x:w/2,y:h), CGPoint(x:w,y:h/2),
-                           CGPoint(x:w/2,y:0), CGPoint(x:0,y:h/2)].enumerated() {
-            let length = i.isMultiple(of: 2) ? w : h
-            let strip = CALayer()
-            strip.bounds = CGRect(x: 0, y: 0, width: length, height: 40)
-            strip.anchorPoint = CGPoint(x: 0.5, y: 1)
-            strip.position = point
-            strip.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat(i) * .pi / 2))
-            strip.masksToBounds = true
-            view.layer?.addSublayer(strip)
-            for pass in 0..<(still ? 1 : 2) {
-                let band = CALayer()
-                band.frame = CGRect(x: -1024, y: 0, width: length+2048, height: 40)
-                band.opacity = pass == 0 ? 0.85 : 0.42
-                strip.addSublayer(band)
-                for x in stride(from: 0, to: length+2048, by: 1024) {
-                    let tile = CALayer()
-                    tile.frame = CGRect(x: x, y: 0, width: 1024, height: 40)
-                    tile.contents = texture
-                    band.addSublayer(tile)
-                }
-                if !still {
-                    let motion = CABasicAnimation(keyPath: "transform.translation.x")
-                    motion.fromValue = 0
-                    motion.toValue = pass == 0 ? 1024 : -1024
-                    motion.duration = pass == 0 ? 29 : 17
-                    motion.repeatCount = .infinity
-                    band.add(motion, forKey: "drift")
-                }
-            }
-        }
     }
 }
 

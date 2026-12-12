@@ -6,7 +6,6 @@ final class LockIn: ObservableObject {
     @Published private(set) var active = false
     @Published private(set) var changes: [String] = []
     @Published private(set) var memory = ""
-    @Published var aurora = false { didSet { defaults?.set(aurora, forKey: "aurora") } }
     @Published var still = false { didSet { defaults?.set(still, forKey: "still") } }
     @Published var drive = false { didSet { defaults?.set(drive, forKey: "drive") } }
     @Published var simulators = true { didSet { defaults?.set(simulators, forKey: "simulators") } }
@@ -28,7 +27,6 @@ final class LockIn: ObservableObject {
 
     func configure(_ defaults: UserDefaults) {
         self.defaults = defaults
-        aurora = defaults.bool(forKey: "aurora")
         still = defaults.bool(forKey: "still")
         drive = defaults.bool(forKey: "drive")
         simulators = defaults.object(forKey: "simulators") as? Bool ?? true
@@ -60,7 +58,7 @@ final class LockIn: ObservableObject {
         changes = []
         memory = "Measuring RAM…"
         baseline = MemorySample.used()
-        overlay.start(still: still, aurora: aurora)
+        overlay.start(still: still)
         setHubLock?(true)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
@@ -225,7 +223,6 @@ struct LockSettings: View {
     var body: some View {
         Section("Lock-in") {
             Text("Save work before starting. Quit apps reopen on exit. Pausing an app suspends its main process and keeps its memory allocated.")
-            Toggle("Aurora edge glow", isOn: $lock.aurora)
             Toggle("Static border without shockwave", isOn: $lock.still)
             Toggle("Shut down unused iOS simulators", isOn: $lock.simulators)
             Toggle("Quit Google Drive and force remaining helpers to stop", isOn: $lock.drive)

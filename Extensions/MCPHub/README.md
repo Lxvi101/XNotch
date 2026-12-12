@@ -117,8 +117,8 @@ The first animated activation explains the optional Screen Recording
 permission. A single still per display feeds the 1.5-second Metal wave and
 is discarded with the wave view. Without access the effect uses a tinted
 glow and particles. Reduce Motion or the static option skips capture and
-animation. Enable **Aurora edge glow** for the pastel intro, shimmer and
-dissolve. The previous fire style is retained pending the shared design decision.
+animation. Aurora starts its pastel burst as the wave reaches the first edge,
+shimmers until exit and dissolves over 480 milliseconds.
 
 ## Roll back
 
