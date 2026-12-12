@@ -5,20 +5,23 @@ LaunchAgent owns the sessions independently of the XNotch window. The Swift
 extension is a dashboard and approval surface. Turning off the extension
 leaves the agent running. Approval requests expire denied after 60 seconds.
 
-## Install from a checkout
+## Install
 
-Requires macOS 14+, Xcode command line tools and Python 3.12 on PATH.
-Run these commands as the logged-in user from the repository root.
+In XNotch on macOS 14+, enable MCP Hub under Settings → Extensions.
+Choose **Reveal installer** and run the bundled `install.sh` with zsh as
+the logged-in user. It copies the Rust executable and lightweight relay
+into Application Support and registers
+`~/Library/LaunchAgents/dev.levi.XNotch.MCP.plist`. No Python environment
+or compiler is required for the packaged app. Re-run it for upgrades.
+
+To build from source, install Rust with rustup and Xcode command line tools.
+From the repository root run
 
 ```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+Extensions/MCPHub/prepare.sh
 zsh Extensions/MCPHub/Resources/Hub/install.sh
 ```
-
-The installer creates a private virtual environment, installs pinned packages,
-builds the native relay and pressure/Keychain bridge, and registers
-`~/Library/LaunchAgents/dev.levi.XNotch.MCP.plist`. Re-run it for upgrades.
-The same installer is included in the extension. Enable MCP Hub under
-Settings → Extensions and use **Reveal installer** to find it.
 
 ## Migrate once
 
@@ -29,7 +32,7 @@ variables. Then restart the agent so it loads the new registry.
 
 ```sh
 root="$HOME/Library/Application Support/XNotch/mcp"
-"$root/env/bin/python" "$root/migrate.py" --apply
+"$root/xnotch-mcp" migrate --apply
 launchctl kickstart -k "gui/$UID/dev.levi.XNotch.MCP"
 ```
 
@@ -67,7 +70,7 @@ Under `~/Library/Application Support/XNotch/mcp`:
   reuse a seven-day cache invalidated by launch settings or file changes.
   Tool names look like `disko__search`. Tool schemas, resource metadata and
   server instructions are cached locally. Avoid secrets in that metadata.
-- `hub.sock` accepts newline-delimited JSON-RPC through `xnotch-mcp`.
+- `hub.sock` accepts newline-delimited JSON-RPC through `xnotch-mcp-shim`.
   For Streamable HTTP use `http://127.0.0.1:48721/mcp` with the bearer
   value from `client.token`. Keep the returned Mcp-Session-Id for calls,
   GET event streaming and DELETE. Inactive HTTP sessions without a stream
@@ -84,19 +87,38 @@ Under `~/Library/Application Support/XNotch/mcp`:
 
 ## Lock-in
 
-The flame button requests idle shared server cleanup, prevents idle sleep
-and shows the overlay. Settings lets you opt into normal quit requests for
-Google Drive and comma-separated app bundle IDs. Save work first. Confirmed
-exits are recorded for background relaunch on exit or next activation.
-Review changes in Settings. Apps can refuse or delay quitting. Relaunch
-cannot restore unsaved documents, helper state or a previous MCP session.
-The main benefit is reclaiming memory. No CPU priority changes, forced Drive
-helper termination or simulator shutdown are included.
+Use **Lock in** in the notch. The changes menu lists actions and shows
+the change in system-wide RAM usage since activation. The app samples
+nonpurgeable internal memory, wired memory and compressed pages at entry
+and again after 3, 10 and 20 seconds. Other processes affect the result.
 
-With Screen Recording already authorized, one screenshot per display feeds
-the transient Metal refraction effect in memory. Without access the wave
-uses glow and particles. Reduce Motion or the static option skips capture
-and animation. The persistent border uses composited noise strips.
+- The hub trims idle servers, excludes always-on and busy instances, and
+  caps idle limits at 20 seconds. On exit it restores normal timeouts and
+  restarts trimmed instances for connected clients when capacity allows.
+  A 15-second lease expires if XNotch stops renewing it. Restarting a
+  server cannot restore its internal session state.
+- Lock-in prevents idle sleep and checks booted iOS simulators for process
+  command lines referencing their UDIDs. Only successful shutdowns are
+  journaled for reboot. A runner that never exposes its device ID can be
+  missed. Disable simulator cleanup in Settings if that applies.
+- Save work first. Apps listed for quit receive a normal quit request.
+  Confirmed exits are recorded for background relaunch. Apps can veto or
+  delay quitting. Relaunch cannot recover unsaved state. Google Drive is
+  opt-in and escalates after normal quit through TERM, INT and KILL at
+  five-second intervals for remaining user processes in its app bundle.
+  Finish syncing before enabling it.
+- The separate freeze list pauses each selected regular app's main
+  process. Only your non-Apple apps in /Applications and ~/Applications
+  qualify. The extension verifies UID, executable path, PID and start time
+  before resuming. Paused apps retain their RAM. No priority changes.
+  On a crash, reopen XNotch with the extension enabled to run recovery.
+
+The first animated activation explains the optional Screen Recording
+permission. A single still per display feeds the 1.5-second Metal wave and
+is discarded with the wave view. Without access the effect uses a tinted
+glow and particles. Reduce Motion or the static option skips capture and
+animation. Enable **Aurora edge glow** for the pastel intro, shimmer and
+dissolve. The previous fire style is retained pending the shared design decision.
 
 ## Roll back
 
@@ -113,28 +135,32 @@ verifying the restored configs, remove the hub directory and its
 
 ## Fixture tests
 
-From Extensions/MCPHub, with dependencies from Resources/Hub/requirements.txt
-installed in a test virtual environment, run
+From Extensions/MCPHub run
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=Resources/Hub python -m unittest discover -s Tests -v
-swift build
+cargo test --manifest-path Rust/Cargo.toml --locked
+swift test
 ```
 
-Tests create temporary client configs and an in-memory credential store.
-They use synthetic subprocesses and a loopback HTTP server. They never
-migrate live client settings. The hub supports tools, prompts and resources.
+Tests use temporary configs, an in-memory credential store, a synthetic
+subprocess and a loopback HTTP server. The simulator tests inject a fake
+command runner. No real migration or simulator operation is needed.
 Upstream sampling, roots, elicitation, OAuth flows, legacy SSE endpoints
 and general bidirectional request forwarding are outside this draft.
 
 ## Visual checks
 
-The dashboard uses synthetic server and approval data. The wave and fire
-frames use a test grid with the production Metal shader and border layers.
-These are fixture renders. Live desktop capture requires Screen Recording.
+[Watch the 60 fps fixture sequence](Docs/sequence.mp4). The test grid uses
+the production wave and the pinned Aurora Metal shader, rendered offscreen.
+The palette uses median sRGB samples from the upload pill and success ring
+in the supplied reference. These are synthetic frames, not a desktop recording.
 
 ![Notch page with an approval request](Docs/dashboard.png)
 
-![Shockwave refraction on a test grid](Docs/wave.jpg)
+![Refraction on a test grid](Docs/wave.jpg)
 
-![Settled border on a test grid](Docs/fire.jpg)
+![The glow arrives as the wave reaches the edges](Docs/intro.jpg)
+
+![Steady shimmer](Docs/aurora.jpg)
+
+![Dissolve on exit](Docs/outro.jpg)
