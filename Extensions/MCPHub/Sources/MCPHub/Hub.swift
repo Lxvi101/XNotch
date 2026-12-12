@@ -78,6 +78,7 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
         lock.configure(host.storage.defaults)
         lock.setHubLock = { [weak self] active in
             self?.send(["lock": active, "trim": active])
+            self?.updateAgentsActivity()
         }
         polling = Task { [weak self] in
             while !Task.isCancelled {
@@ -122,16 +123,16 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
         updateAgentsActivity()
     }
 
-    /// Keeps "Agents · N" in the closed notch's wings while agent sessions are connected.
+    /// While Lock-in is on, keeps "Agents · N" in the closed notch's wings. The entry
+    /// animation leaves nothing on screen, so this is also what shows Lock-in is active.
     private func updateAgentsActivity() {
         guard let notch = host?.notch as? NotchActivityShowing else { return }
-        let count = snapshot?.agentCount ?? 0
-        guard showsAgents, count > 0, let snapshot else {
+        guard showsAgents, lock.active else {
             if shownActivity != nil { notch.endActivity(); shownActivity = nil }
             return
         }
-        let busy = snapshot.busyAgents
-        let activity = NotchAlert(symbol: busy > 0 ? "sparkles" : "sparkle", tint: "#72DBBA",
+        let count = snapshot?.agentCount ?? 0, busy = snapshot?.busyAgents ?? 0
+        let activity = NotchAlert(symbol: "bolt.fill", tint: "#72DBBA",
                                   title: "Agents", value: busy > 0 ? "\(count) · \(busy) busy" : "\(count)",
                                   page: "hub")
         guard activity != shownActivity else { return }
@@ -151,7 +152,7 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
     func makeSettingsPane() -> AnyView {
         AnyView(Form {
             Section("Notch") {
-                Toggle("Show running agents in the closed notch", isOn: Binding(
+                Toggle("Show running agents in the notch during Lock-in", isOn: Binding(
                     get: { self.showsAgents }, set: { self.showsAgents = $0 }))
             }
             LockSettings(lock: lock)
