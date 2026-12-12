@@ -132,8 +132,10 @@ colour channels split. A thin iridescent rim and a green trail ride on it.
 When it reaches the nearest edge, an Aurora glow bursts in along the
 screen edges, holds briefly and dissolves. Then each overlay window
 closes, and its Metal view and SwiftUI timeline stop. Nothing draws while
-Lock-in stays on, so the notch is the only indicator. Ending Lock-in plays
-no effect.
+Lock-in stays on, so the notch is the only indicator: its closed wings show
+**Agents · N**, the number of connected agent sessions (and how many called a
+tool in the last 30 seconds), for as long as Lock-in lasts. A setting turns
+this off. Ending Lock-in plays no effect.
 
 The first animated activation explains the optional Screen Recording
 permission. A single still per display feeds the wave's refraction and is
