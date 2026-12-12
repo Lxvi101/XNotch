@@ -78,6 +78,43 @@ final class FolderStore {
         id == Self.hiddenID ? hidden : folders.first { $0.id == id }
     }
 
+    // MARK: On the bar now
+
+    /// Icons the bar has right now, by BarItem.id. A quit app's icon
+    /// stays filed and comes back when the app does, but the drawer only
+    /// shows what can be opened. Nil until the bar has been read once.
+    private(set) var presentIDs: Set<String>?
+
+    /// Updates which filed icons are in the bar. Only touches observers when
+    /// that changes.
+    @discardableResult
+    func updatePresence(_ items: [BarItem]) -> Bool {
+        // An empty read is the window server failing, not a bar with nothing on it.
+        guard !items.isEmpty else { return false }
+        // Every icon, filed or not, so one filed a moment from now shows at once.
+        var ids = Set(items.map(\.id))
+        // Without Screen Recording no item has a title and every ID loses its
+        // title part, so match those by app instead of hiding everything.
+        if !items.contains(where: { $0.title?.isEmpty == false }) {
+            let apps = Set(items.compactMap(\.bundleID))
+            for item in allFolders.flatMap(\.items) where item.bundleID.map(apps.contains) == true {
+                ids.insert(item.id)
+            }
+        }
+        guard ids != presentIDs else { return false }
+        presentIDs = ids
+        return true
+    }
+
+    func isPresent(_ item: FiledItem) -> Bool { presentIDs?.contains(item.id) ?? true }
+
+    /// The folder as the drawer shows it: only the icons in the bar now.
+    func shownFolder(_ id: UUID) -> BarFolder? {
+        guard var folder = folder(id) else { return nil }
+        folder.items.removeAll { !isPresent($0) }
+        return folder
+    }
+
     func folder(containing itemID: String) -> BarFolder? {
         allFolders.first { $0.items.contains { $0.id == itemID } }
     }
@@ -143,8 +180,19 @@ final class FolderStore {
         if persist { save() }
     }
 
-    func moveItem(in folderID: UUID, from source: IndexSet, to destination: Int) {
-        update(folderID) { $0.items.move(fromOffsets: source, toOffset: destination) }
+    /// Moves within the drawer, whose indices count only the icons it shows.
+    /// Absent icons keep their places among the rest.
+    func moveShownItem(in folderID: UUID, from: Int, to: Int) {
+        guard let all = folder(folderID)?.items, let shown = shownFolder(folderID)?.items,
+              shown.indices.contains(from),
+              let source = all.firstIndex(where: { $0.id == shown[from].id }) else { return }
+        let destination: Int
+        if to < shown.count {
+            destination = all.firstIndex { $0.id == shown[to].id } ?? all.count
+        } else {
+            destination = shown.last.flatMap { last in all.firstIndex { $0.id == last.id } }.map { $0 + 1 } ?? all.count
+        }
+        update(folderID) { $0.items.move(fromOffsets: IndexSet(integer: source), toOffset: destination) }
         save()
     }
 

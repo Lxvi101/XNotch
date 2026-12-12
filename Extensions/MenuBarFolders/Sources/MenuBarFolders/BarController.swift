@@ -35,7 +35,7 @@ final class BarController: NSObject {
         drawer.onOpen = { [weak self] item, folder in self?.open(item, from: folder) }
         drawer.onAdd = { [weak self] folder, anchor in self?.showAddMenu(for: folder, at: anchor) }
         drawer.onReorder = { [weak self] folder, from, to in
-            self?.store.moveItem(in: folder, from: IndexSet(integer: from), to: to)
+            self?.store.moveShownItem(in: folder, from: from, to: to)
             self?.refreshIcon(for: folder)
         }
         drawer.onDragOut = { [weak self] item, point in self?.takeOut(item, droppedAt: point) }
@@ -98,6 +98,7 @@ final class BarController: NSObject {
             // their icons over the next minute, each wherever it likes, which
             // the watch catches.
             enqueue { [weak self] in await self?.hideInPlace() }
+            refreshPresence()
             watchBar()
             scheduleCheck(after: 0)
         }
@@ -379,9 +380,15 @@ final class BarController: NSObject {
     }
 
     private func refreshIcon(for folderID: UUID) {
-        guard let folder = store.folders.first(where: { $0.id == folderID }),
+        guard let folder = store.shownFolder(folderID), folderID != FolderStore.hiddenID,
               let button = folderItems[folderID]?.button else { return }
         button.image = FolderGlyph.image(for: folder, icons: folder.items.prefix(4).map { store.image(for: $0) })
+    }
+
+    /// Reads which filed icons are in the bar, so quit apps drop out of the
+    /// drawer and the folder's face.
+    private func refreshPresence() {
+        if store.updatePresence(BarItem.current()) { refreshIcons() }
     }
 
     @objc private func folderClicked(_ sender: NSStatusBarButton) {
@@ -444,6 +451,7 @@ final class BarController: NSObject {
         var anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         anchor.origin.y = window.frame.minY
         anchor.size.height = window.frame.height
+        refreshPresence()
         drawer.open(folderID, under: anchor, asDropTarget: asDropTarget)
         if !asDropTarget { Task { await recapture(folderID) } }
     }
@@ -636,6 +644,7 @@ final class BarController: NSObject {
                 let now = Set(WindowServer.menuBarWindowIDs())
                 guard now != self.barWindows else { return }
                 self.barWindows = now
+                self.refreshPresence()
                 // Icons slide in; let them land.
                 self.scheduleCheck(after: 0.6)
             }

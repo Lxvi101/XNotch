@@ -350,7 +350,7 @@ final class DrawerController {
     /// The panel never becomes key, so SwiftUI's hover is unreliable in it;
     /// the tile under the pointer comes from the layout instead.
     private func updateHoveredTile(mouse: NSPoint, drawer: NSRect) {
-        guard let folder = model.folderID.flatMap(store.folder(_:)) else { return }
+        guard let folder = model.folderID.flatMap(store.shownFolder(_:)) else { return }
         var hit: String?
         let tilesTop = drawer.maxY - 6
         if mouse.y <= tilesTop, mouse.y >= tilesTop - DrawerModel.tileHeight {
@@ -396,7 +396,7 @@ final class DrawerController {
 
     private func dragEnded(_ id: String) {
         let mouse = NSEvent.mouseLocation
-        guard let folder = model.folderID.flatMap(store.folder(_:)) else { return }
+        guard let folder = model.folderID.flatMap(store.shownFolder(_:)) else { return }
         if model.draggedOut {
             preview.drop()
             let top = NSScreen.screens.first?.frame.maxY ?? 0
@@ -424,7 +424,7 @@ final class DrawerController {
     }
 
     private var drawerWidth: CGFloat {
-        guard let folder = model.folderID.flatMap(store.folder(_:)) else { return 160 }
+        guard let folder = model.folderID.flatMap(store.shownFolder(_:)) else { return 160 }
         return DrawerView.width(for: folder, store: store, dropTarget: model.isDropTarget)
     }
 
@@ -465,7 +465,7 @@ struct DrawerView: View {
         min(max(anchorX - width / 2, 0), panelWidth - width)
     }
 
-    private var folder: BarFolder? { model.folderID.flatMap(store.folder(_:)) }
+    private var folder: BarFolder? { model.folderID.flatMap(store.shownFolder(_:)) }
 
     var body: some View {
         let open = model.isOpen
