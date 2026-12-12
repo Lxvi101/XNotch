@@ -65,6 +65,9 @@ public final class LassoController {
     private let history: LassoHistory
     private let hooks: LassoHooks
     private var session: Session?
+    /// Counts sessions and cancellations, so work that outlives its session
+    /// (a paste after the exit animation) can tell it's stale.
+    private var generation = 0
     /// Overlays playing their exit animation.
     private var leaving: [DisplayOverlay] = []
     private var observers: [NSObjectProtocol] = []
@@ -79,17 +82,21 @@ public final class LassoController {
     // MARK: Hot key
 
     /// The Lasso key went down (from the Carbon hot key).
-    public func hotKeyPressed() { hotKeyPressed(viaHoldKey: false) }
+    public func hotKeyPressed() { hotKeyPressed(viaHoldKey: false, at: nil) }
 
     /// The Lasso key went down: the shortcut, or (`viaHoldKey`) the lone hold
-    /// key (fn, right ⌥, right ⌘). Tells the missed-key-up watchdog which keys
-    /// to look at for this hold.
-    public func hotKeyPressed(viaHoldKey: Bool) {
-        guard let s = session else { return start(viaHoldKey: viaHoldKey) }
+    /// key (fn, right ⌥, right ⌘). `uptime` is the key event's own timestamp
+    /// (system uptime, like `NSEvent.timestamp`), so telling a tap from a hold
+    /// doesn't depend on how long the press waited in the queue.
+    public func hotKeyPressed(viaHoldKey: Bool, at uptime: TimeInterval? = nil) {
+        guard let s = session else { return start(viaHoldKey: viaHoldKey, at: uptime) }
         s.lastInputAt = s.clock.now()
-        // A press while we think the key is still down: its release went missing.
         if s.keyHeld {
-            hotKeyReleased()
+            // The other key while one is held (⌃⌥A during an fn hold): it doesn't
+            // start or end anything; only the key that began the hold can.
+            guard viaHoldKey == s.heldViaHoldKey else { return }
+            // The same key again while we think it's down: its release went missing.
+            hotKeyReleased(viaHoldKey: viaHoldKey, at: uptime)
             guard session === s else { return }
         }
         switch s.stage {
@@ -98,6 +105,7 @@ public final class LassoController {
             s.heldViaHoldKey = viaHoldKey
             s.modifierMisses = 0
             s.keyDownAt = s.clock.now()
+            s.keyDownUptime = uptime
             startListening(s)
         case .capturing, .holding, .finishing, .done:
             break
@@ -105,11 +113,24 @@ public final class LassoController {
     }
 
     /// The Lasso key came up.
-    public func hotKeyReleased() {
+    public func hotKeyReleased() { hotKeyReleased(viaHoldKey: nil, at: nil) }
+
+    /// The Lasso key came up. `viaHoldKey` says which key (nil: whichever is
+    /// held); a release of the other key is ignored. `uptime` is the event's
+    /// timestamp, as for the press.
+    public func hotKeyReleased(viaHoldKey: Bool?, at uptime: TimeInterval? = nil) {
         guard let s = session, s.keyHeld else { return }
+        if let viaHoldKey, viaHoldKey != s.heldViaHoldKey { return }
         s.keyHeld = false
         s.modifierMisses = 0
-        let held = s.clock.now() - s.keyDownAt
+        // From the events' own times when both are known: a release that waited
+        // behind building the overlay still counts as the tap it was.
+        let held: Double
+        if let down = s.keyDownUptime, let up = uptime, up >= down {
+            held = up - down
+        } else {
+            held = s.clock.now() - s.keyDownAt
+        }
         switch s.stage {
         case .capturing:
             // Let go before the overlay was even up: nothing was seen or drawn, so
@@ -126,7 +147,9 @@ public final class LassoController {
             if !s.drewThisHold, held < Self.tapLimit || upBeforeShown {
                 enterSticky(s, discardSpeech: held < Self.tapLimit)
             } else if s.drawing != nil {
+                // The stroke may finish, but the microphone stops with the key.
                 s.finishOnPenUp = true
+                stopListening(s)
             } else {
                 finish(s)
             }
@@ -140,6 +163,7 @@ public final class LassoController {
     /// Ends any session without keeping it (extension switched off, etc.),
     /// right away: windows close now, nothing is left behind.
     public func cancel() {
+        generation &+= 1
         if let s = session {
             s.voice?.cancel()
             s.stage = .done
@@ -155,7 +179,7 @@ public final class LassoController {
 
     // MARK: Starting
 
-    private func start(viaHoldKey: Bool) {
+    private func start(viaHoldKey: Bool, at uptime: TimeInterval?) {
         let s = Session(model: OverlayModel(micAvailable: settings.listenWhileHolding,
                                             shortcutText: ShortcutText.holdText(shortcut: settings.shortcut, holdKey: settings.holdKey,
                                                                                 startedWithHoldKey: viaHoldKey)))
@@ -164,8 +188,12 @@ public final class LassoController {
         s.keyHeld = true
         s.heldViaHoldKey = viaHoldKey
         s.keyDownAt = s.clock.now()
+        s.keyDownUptime = uptime
         s.lastInputAt = s.keyDownAt
         s.frontmostApp = Self.userApp()
+        generation &+= 1
+        s.generation = generation
+        readFocus(s)
         wireActions(s)
 
         // The screenshot starts first and off the main thread; the microphone
@@ -310,6 +338,12 @@ public final class LassoController {
         do {
             try voice.setListening(true)
             s.model.micProblem = nil
+        } catch VoiceCaptureError.speechRecognitionNotAllowed {
+            s.model.micProblem = "Speech Recognition isn't allowed"
+            s.model.micAvailable = false
+        } catch VoiceCaptureError.speechRecognitionUnavailable {
+            s.model.micProblem = "This Mac can't transcribe this language"
+            s.model.micAvailable = false
         } catch {
             s.model.micProblem = "Couldn't open the microphone"
             s.model.micAvailable = false
@@ -451,6 +485,7 @@ public final class LassoController {
                     mark.badge = LassoGeometry.badgeAnchor(for: smooth, in: overlay.shot.size)
                     mark.bubble = Self.placeBubble(around: smooth, in: overlay.shot.size, avoiding: others)
                     mark.isDrawing = false
+                    Self.reflowBubbles(s.model.marks, on: mark.displayID, in: overlay.shot.size)
                 }
                 hooks.tick()
                 inspect(s, mark)
@@ -587,7 +622,10 @@ public final class LassoController {
         let window = overlay.shot.window(at: CGPoint(x: frame.midX, y: frame.midY))
         mark.target = MarkTarget(appName: window?.appName, bundleID: window?.bundleID, windowTitle: window?.title,
                                  elements: [element])
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) { s.model.marks.append(mark) }
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+            s.model.marks.append(mark)
+            Self.reflowBubbles(s.model.marks, on: display, in: size)
+        }
         refreshStrokes(s, display: display)
         hooks.tick()
         guard s.stage != .finishing else { return }
@@ -830,7 +868,11 @@ public final class LassoController {
             let result = await Task.detached(priority: .userInitiated) {
                 try LassoComposer.export(capture, to: folder, includeAppContext: includeContext)
             }.result
-            guard let self, self.session === s, s.stage == .finishing else { return }
+            guard let self, self.session === s, s.stage == .finishing else {
+                // Cancelled while the files were being written: nothing of it stays on disk.
+                if case .success(let export) = result { LassoComposer.discard(export) }
+                return
+            }
             switch result {
             case .failure(let error):
                 self.cancelSession(s)
@@ -852,9 +894,20 @@ public final class LassoController {
                 let committed = self.session === s && s.stage == .finishing
                 if committed { self.leave(s, .commit) }
                 try? await Task.sleep(nanoseconds: UInt64((LassoTiming.exitDuration + 0.08) * 1_000_000_000))
-                // Into the app the session began over; it never stopped being frontmost.
+                // Into the app the session began over, and only while the user is
+                // still exactly there: no new session or cancel since, the same app
+                // in front, the same window and field focused. Otherwise it stays
+                // on the clipboard only.
                 var pasted = false
-                if committed, self.settings.autoPaste, let app { pasted = await self.deliver(export, to: app) }
+                let generation = s.generation
+                let stillThere: @MainActor () -> Bool = { [weak self] in
+                    guard let self, self.generation == generation, self.session == nil, let app,
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return false }
+                    return Self.sameFocus(s.focusAtStart, Self.focus(of: app))
+                }
+                if committed, self.settings.autoPaste, let app, stillThere() {
+                    pasted = await self.deliver(export, to: app, while: stillThere)
+                }
                 self.hooks.delivered(pasted, app?.localizedName)
                 self.hooks.didFinish(export, entry)
             }
@@ -897,11 +950,51 @@ public final class LassoController {
         LassoPasteboard.copy(export)
     }
 
-    private func deliver(_ export: LassoExport, to app: NSRunningApplication) async -> Bool {
+    private func deliver(_ export: LassoExport, to app: NSRunningApplication,
+                         while stillWanted: @escaping @MainActor () -> Bool) async -> Bool {
         #if DEBUG
         if Self.debugSkipPasteboard { return false }
         #endif
-        return await LassoPasteboard.deliver(export, to: app)
+        return await LassoPasteboard.deliver(export, to: app, while: stillWanted)
+    }
+
+    // MARK: Focus
+
+    /// Reads where the keyboard focus is in the user's app, off the main thread.
+    private func readFocus(_ s: Session) {
+        guard let app = s.frontmostApp, AXIsProcessTrusted() else { return }
+        Task { [weak s] in
+            let snapshot = await Task.detached(priority: .userInitiated) { Self.focus(of: app) }.value
+            s?.focusAtStart = snapshot
+        }
+    }
+
+    /// The focused window and element of `app`, through Accessibility; nil
+    /// without it.
+    nonisolated static func focus(of app: NSRunningApplication) -> FocusSnapshot? {
+        guard AXIsProcessTrusted() else { return nil }
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        func read(_ name: String) -> AXUIElement? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success, let value,
+                  CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        return FocusSnapshot(window: read(kAXFocusedWindowAttribute), element: read(kAXFocusedUIElementAttribute))
+    }
+
+    /// Whether the focus is where it was. Anything seen at the start must
+    /// still be the same; what couldn't be read then isn't held against it.
+    nonisolated static func sameFocus(_ before: FocusSnapshot?, _ now: FocusSnapshot?) -> Bool {
+        guard let before else { return true }
+        guard let now else { return before.window == nil && before.element == nil }
+        func same(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool {
+            guard let a else { return true }
+            guard let b else { return false }
+            return CFEqual(a, b)
+        }
+        return same(before.window, now.window) && same(before.element, now.element)
     }
 
     /// The app the user is in; nil when it's XNotch itself.
@@ -997,14 +1090,9 @@ public final class LassoController {
             forcePenUp(s)
             guard session === s else { return }
         }
-        guard s.keyHeld else { return }
-        guard let stillHeld = holdKeysDown(s) else { return }
-        if stillHeld {
-            s.modifierMisses = 0
-        } else {
-            s.modifierMisses += 1
-            if s.modifierMisses >= 2 { hotKeyReleased() }
-        }
+        // A key-up that never arrived is noticed by whoever owns the key
+        // (LassoHotKey, HoldKeyMonitor), which then sends the release, so its
+        // own idea of "held" and this session's never disagree.
     }
 
     /// Whether the keys that started this hold are physically down right now
@@ -1140,6 +1228,30 @@ public final class LassoController {
         return placement
     }
 
+    /// Moves notes that a newer mark now covers. Each mark's badge and stroke
+    /// are fixed; notes are then checked oldest first against them and the notes
+    /// already settled, and only one that collides is placed again, so notes
+    /// don't jump around when nothing is in their way.
+    static func reflowBubbles(_ all: [MarkItem], on display: DisplayID, in size: CGSize) {
+        let marks = all.filter { $0.displayID == display && !$0.isDrawing }
+        guard marks.count > 1 else { return }
+        func fixed(_ mark: MarkItem) -> [CGRect] {
+            [mark.stroke.bounds.insetBy(dx: -6, dy: -6),
+             CGRect(x: mark.badge.x - 15, y: mark.badge.y - 15, width: 30, height: 30)]
+        }
+        var settled: [CGRect] = []
+        for mark in marks {
+            let others = marks.filter { $0 !== mark }.flatMap(fixed) + settled
+            let rect = bubbleRect(mark.bubble, text: mark.note.shownText)
+            if others.contains(where: { $0.intersects(rect) }) {
+                let smooth = LassoGeometry.smooth(mark.stroke.points, closed: mark.stroke.isClosed)
+                let placed = placeBubble(around: smooth, in: size, avoiding: others)
+                if placed != mark.bubble { mark.bubble = placed }
+            }
+            settled.append(bubbleRect(mark.bubble, text: mark.note.shownText))
+        }
+    }
+
     /// What a new bubble on `display` should stay clear of: the other marks'
     /// strokes, badges and notes.
     static func obstacles(among marks: [MarkItem], on display: DisplayID, excluding id: UUID?) -> [CGRect] {
@@ -1204,6 +1316,13 @@ final class Session {
     /// This hold came from the lone hold key, not the shortcut.
     var heldViaHoldKey = false
     var keyDownAt: Double = 0
+    /// The key-down event's own timestamp (system uptime), when known.
+    var keyDownUptime: TimeInterval?
+    /// The controller's session counter when this one started.
+    var generation = 0
+    /// Where the keyboard focus was in `frontmostApp` when the session began;
+    /// the capture is pasted only if it's still there.
+    var focusAtStart: FocusSnapshot?
     /// A stroke began during this hold (so letting go soon after isn't a tap).
     var drewThisHold = false
     /// The key came up before the screenshot arrived.
@@ -1254,6 +1373,12 @@ final class Session {
     }
 }
 
+/// Where the keyboard focus was in an app: its focused window and element.
+struct FocusSnapshot: @unchecked Sendable {
+    var window: AXUIElement?
+    var element: AXUIElement?
+}
+
 /// The stroke the pen is drawing.
 struct Drawing {
     var id: UUID
@@ -1297,6 +1422,7 @@ extension LassoController {
     func debugBeginEdit(_ number: Int) { if let s = session, let mark = debugMark(number) { beginEdit(s, mark.id) } }
     func debugUndo() { if let s = session { undoLastMark(s) } }
     func debugFinish() { if let s = session { finish(s) } }
+    func debugSetKeyDownUptime(_ uptime: TimeInterval) { session?.keyDownUptime = uptime }
 
     func debugKey(_ keyCode: UInt16, characters: String = "\u{1b}", flags: NSEvent.ModifierFlags = []) {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,

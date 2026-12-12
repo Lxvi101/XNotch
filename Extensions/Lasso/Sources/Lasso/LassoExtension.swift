@@ -64,8 +64,9 @@ final class LassoExtension: XNotchExtension, NotchPageProviding, SettingsPanePro
         // Shaders compile in the background now, so the first lasso opens without a hitch.
         LassoMetalView.warmUp()
 
-        let key = LassoHotKey(onPress: { [weak self] in self?.controller?.hotKeyPressed() },
-                              onRelease: { [weak self] in self?.controller?.hotKeyReleased() })
+        // Each key's release only ends a hold that key began.
+        let key = LassoHotKey(onPress: { [weak self] time in self?.controller?.hotKeyPressed(viaHoldKey: false, at: time) },
+                              onRelease: { [weak self] time in self?.controller?.hotKeyReleased(viaHoldKey: false, at: time) })
         hotKey = key
         var firstRegistration = true
         shortcutSetting = Watch({ [weak settings] in settings?.shortcut }) { [weak self, weak key] shortcut in
@@ -85,9 +86,9 @@ final class LassoExtension: XNotchExtension, NotchPageProviding, SettingsPanePro
         }
 
         // fn, right ⌥ or right ⌘ held alone: the same press and release as the keys.
-        // The controller's own missed-release check only knows the key combination.
-        let hold = HoldKeyMonitor(onPress: { [weak self] in self?.controller?.hotKeyPressed(viaHoldKey: true) },
-                                  onRelease: { [weak self] in self?.controller?.hotKeyReleased() })
+        // Each key owner notices its own missed releases.
+        let hold = HoldKeyMonitor(onPress: { [weak self] time in self?.controller?.hotKeyPressed(viaHoldKey: true, at: time) },
+                                  onRelease: { [weak self] time in self?.controller?.hotKeyReleased(viaHoldKey: true, at: time) })
         holdKey = hold
         holdKeySetting = Watch({ [weak settings] in settings?.holdKey }) { [weak hold] key in hold?.set(key) }
     }
@@ -230,7 +231,9 @@ final class LassoExtension: XNotchExtension, NotchPageProviding, SettingsPanePro
                 return false
             }
             let granted = await VoicePermissions.requestMic()
-            if granted, model?.settings.liveCaptions == true { _ = await VoicePermissions.requestSpeech() }
+            if granted, model?.settings.liveCaptions == true || model?.settings.transcription == .onDevice {
+                _ = await VoicePermissions.requestSpeech()
+            }
             return granted
         default:
             return false

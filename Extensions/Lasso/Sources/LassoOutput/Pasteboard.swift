@@ -49,7 +49,13 @@ public enum LassoPasteboard {
     /// (nothing pasted: fall back to `copy`), and when the user switches apps
     /// midway (pasting stops; the whole export is on the clipboard).
     @MainActor
-    public static func deliver(_ export: LassoExport, to app: NSRunningApplication?) async -> Bool {
+    ///
+    /// `stillWanted` is asked right before the first paste; when it says no (the
+    /// user moved on, the session was cancelled), it all goes to the clipboard
+    /// only. Later pieces only check the app is still in front: a pasted
+    /// picture may move the app's own focus (an attachment preview).
+    public static func deliver(_ export: LassoExport, to app: NSRunningApplication?,
+                               while stillWanted: @MainActor () -> Bool = { true }) async -> Bool {
         guard AXIsProcessTrusted() else { return false }
         let own = ProcessInfo.processInfo.processIdentifier
         guard let target = app ?? NSWorkspace.shared.frontmostApplication,
@@ -69,9 +75,10 @@ public enum LassoPasteboard {
                 }
             }
         }
-        for piece in pieces {
+        for (index, piece) in pieces.enumerated() {
             // Stop if the user switched apps meanwhile rather than paste into the wrong one.
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
+                  index > 0 || stillWanted() else {
                 write(export, to: pasteboard)
                 return false
             }

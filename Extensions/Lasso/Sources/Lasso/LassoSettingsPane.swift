@@ -118,6 +118,10 @@ struct LassoSettingsPane: View {
                     Text("OpenAI API key").tag(TranscriptionSource.openAIKey)
                     Text("This Mac only").tag(TranscriptionSource.onDevice)
                 }
+                // "This Mac only" writes notes with the Mac's recognizer, captions or not.
+                .onChange(of: settings.transcription) { _, source in
+                    if source == .onDevice { Task { _ = await VoicePermissions.requestSpeech() } }
+                }
                 .disabled(!settings.listenWhileHolding)
                 statusRow
                 if showsKeyField { keyField }

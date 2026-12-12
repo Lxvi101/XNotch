@@ -79,13 +79,19 @@ extension LassoShortcut {
 final class LassoHotKey {
     private var reference: EventHotKeyRef?
     private var handler: EventHandlerRef?
-    private let onPress: () -> Void
-    private let onRelease: () -> Void
+    /// Each gets the event's time (system uptime).
+    private let onPress: (TimeInterval) -> Void
+    private let onRelease: (TimeInterval) -> Void
     private var held = false
+    private var shortcut: LassoShortcut?
+    private var watchdog: Timer?
+    private var watchdogMisses = 0
+    /// The watchdog saw the keys down at least once this hold, so "up" can be trusted.
+    private var sawDown = false
     private static let signature = OSType(0x584E_4C53) // "XNLS"
     private static weak var current: LassoHotKey?
 
-    init(onPress: @escaping () -> Void, onRelease: @escaping () -> Void) {
+    init(onPress: @escaping (TimeInterval) -> Void, onRelease: @escaping (TimeInterval) -> Void) {
         self.onPress = onPress
         self.onRelease = onRelease
     }
@@ -105,11 +111,13 @@ final class LassoHotKey {
             return false
         }
         Self.current = self
+        self.shortcut = shortcut
         return true
     }
 
     func unregister() {
-        if held { released() }
+        if held { released(at: ProcessInfo.processInfo.systemUptime) }
+        shortcut = nil
         if let reference { UnregisterEventHotKey(reference) }
         reference = nil
         if let handler { RemoveEventHandler(handler) }
@@ -117,17 +125,57 @@ final class LassoHotKey {
         if Self.current === self { Self.current = nil }
     }
 
-    private func pressed() {
+    private func pressed(at uptime: TimeInterval) {
         // Key repeat sends the press again while held.
         guard !held else { return }
         held = true
-        onPress()
+        startWatchdog()
+        onPress(uptime)
     }
 
-    private func released() {
+    private func released(at uptime: TimeInterval) {
         guard held else { return }
         held = false
-        onRelease()
+        watchdog?.invalidate()
+        watchdog = nil
+        onRelease(uptime)
+    }
+
+    /// While held, checks the real key state a few times a second, so a release
+    /// Carbon never delivered (secure input, a sleeping display) ends the hold
+    /// here, for this latch and the lasso alike; otherwise the next press would
+    /// look like key repeat and be swallowed. Modifiers are read from the live
+    /// flags; a key without modifiers (F13 alone) from the key's own state, but
+    /// only once it has been seen down, in case that state isn't readable.
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        watchdogMisses = 0
+        sawDown = false
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkStillHeld() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
+    }
+
+    private func checkStillHeld() {
+        guard held, let shortcut else { return }
+        let down: Bool
+        let required = shortcut.flags
+        if !required.isEmpty {
+            let live = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
+            down = live.isSuperset(of: required)
+        } else {
+            down = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(shortcut.keyCode))
+        }
+        if down || !required.isEmpty { sawDown = sawDown || down }
+        guard sawDown || !required.isEmpty else { return }
+        if down {
+            watchdogMisses = 0
+        } else {
+            watchdogMisses += 1
+            if watchdogMisses >= 2 { released(at: ProcessInfo.processInfo.systemUptime) }
+        }
     }
 
     private func installHandler() {
@@ -141,9 +189,11 @@ final class LassoHotKey {
             // Someone else's key (Walkie's): let it reach their handler.
             guard status == noErr, id.signature == LassoHotKey.signature else { return OSStatus(eventNotHandledErr) }
             let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            // The event's own time, the same clock as NSEvent.timestamp.
+            let time = GetEventTime(event)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if down { LassoHotKey.current?.pressed() } else { LassoHotKey.current?.released() }
+                    if down { LassoHotKey.current?.pressed(at: time) } else { LassoHotKey.current?.released(at: time) }
                 }
             }
             return noErr

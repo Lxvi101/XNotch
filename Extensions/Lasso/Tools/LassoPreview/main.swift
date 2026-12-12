@@ -148,6 +148,11 @@ func darkStrokes(_ bg: Background) -> [ScriptStroke] {
      Strokes.loop(around: bg.targets["row1"]!, start: 4.9, duration: 1.2, margin: 10, seed: 10)]
 }
 
+if arguments.contains("--video") {
+    MainActor.assumeIsolated { renderVideo() }
+    exit(0)
+}
+
 var sheet: [Rendered] = []
 func wants(_ name: String) -> Bool { only.map { name.contains($0) } ?? true }
 

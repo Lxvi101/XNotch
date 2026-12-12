@@ -25,6 +25,8 @@ public final class LassoMetalView: NSView {
     private var displayLink: CADisplayLink?
     private var reduceMotion = false
     private var clearedAfterExit = false
+    /// Frames handed to the GPU and not finished yet.
+    private var framesInFlight = 0
 
     /// Compiles the shaders in the background; call when the extension activates.
     public static func warmUp() { LassoRenderer.warmUp() }
@@ -70,6 +72,7 @@ public final class LassoMetalView: NSView {
     public func start() {
         guard metalLayer != nil, displayLink == nil else { return }
         if renderer?.hasBackground == false { _ = renderer?.setBackground(background) }
+        metalLayer?.isHidden = false
         reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         clearedAfterExit = false
         framesDrawn = 0
@@ -79,18 +82,18 @@ public final class LassoMetalView: NSView {
         render()
     }
 
-    /// Stops the display link and frees GPU memory. Leaves the layer transparent.
+    /// Stops the display link and frees GPU memory. Never waits for the GPU:
+    /// hide the window first. The layer drops its last frame.
     public func stop() {
         displayLink?.invalidate()
         displayLink = nil
-        if let renderer, let layer = metalLayer, let drawable = layer.nextDrawable(),
-           let cb = renderer.commandQueue.makeCommandBuffer() {
-            renderer.encodeClear(into: drawable.texture, commandBuffer: cb)
-            cb.present(drawable)
-            cb.commit()
-        }
         renderer?.releaseResources()
-        if metalLayer == nil { layer?.contents = nil }
+        if let metalLayer {
+            // No new drawable (that may block on a stalled GPU): just stop showing the old one.
+            metalLayer.isHidden = true
+        } else {
+            layer?.contents = nil
+        }
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -122,10 +125,17 @@ public final class LassoMetalView: NSView {
         if reduceMotion { scene.effects = .subtle }
         let finished = renderer.isFinished(scene, at: time)
         if finished && clearedAfterExit { return }
+        // A GPU that's behind: drop this frame rather than wait for a drawable
+        // on the main thread (that wait can last a second).
+        guard framesInFlight < 2 else { return }
         guard let drawable = layer.nextDrawable(), let cb = renderer.commandQueue.makeCommandBuffer() else { return }
         cb.label = "Lasso"
         renderer.encode(scene: scene, time: time, into: drawable.texture, commandBuffer: cb)
         cb.present(drawable)
+        framesInFlight += 1
+        cb.addCompletedHandler { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.framesInFlight -= 1 } }
+        }
         cb.commit()
         clearedAfterExit = finished
         framesDrawn += 1

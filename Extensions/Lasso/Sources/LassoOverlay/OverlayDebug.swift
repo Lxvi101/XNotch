@@ -478,6 +478,54 @@ public enum LassoOverlayDebug {
             settings.listenWhileHolding = false
         }
 
+        // 12. The other key's press and release don't touch a hold the shortcut began.
+        controller.beginDemo(shots: [shot], holding: true)
+        await sleep(0.1)
+        controller.hotKeyPressed(viaHoldKey: true, at: nil)
+        check(controller.debugStage == .holding, "the hold key pressed during a shortcut hold is ignored")
+        controller.hotKeyReleased(viaHoldKey: true, at: nil)
+        check(controller.debugStage == .holding, "the hold key's release doesn't end a shortcut hold")
+        controller.hotKeyReleased(viaHoldKey: false, at: nil)
+        check(controller.debugStage == .sticky, "the shortcut's own release does")
+        controller.debugKey(UInt16(53))
+
+        // 13. A tap is judged by the events' own times, not by when they were handled.
+        controller.beginDemo(shots: [shot], holding: true)
+        let pressed = ProcessInfo.processInfo.systemUptime
+        controller.debugSetKeyDownUptime(pressed)
+        await sleep(0.6)
+        controller.hotKeyReleased(viaHoldKey: false, at: pressed + 0.12)
+        check(controller.debugStage == .sticky, "a tap handled late is still a tap (\(String(describing: controller.debugStage)))")
+        controller.debugKey(UInt16(53))
+
+        // 14. A new mark whose badge lands on an earlier note moves that note.
+        do {
+            let first = loop(around: CGRect(x: 300, y: 300, width: 200, height: 120))
+            var a = LassoStroke(displayID: 1, points: first, startedAt: 0, endedAt: 1)
+            a.isClosed = true
+            let markA = MarkItem(number: 1, stroke: a,
+                                 bubble: LassoController.placeBubble(around: first, in: size, avoiding: []))
+            markA.badge = LassoGeometry.badgeAnchor(for: first, in: size)
+            markA.isDrawing = false
+            markA.note.setSpoken("Make this bigger and bolder please", failed: false, keepLive: false)
+            let bubbleA = LassoController.bubbleRect(markA.bubble, text: markA.note.shownText)
+            // A second loop whose badge (top-left of its box) sits inside note 1.
+            let target = CGRect(x: bubbleA.midX + 4, y: bubbleA.midY + 8, width: 180, height: 110)
+            let second = loop(around: target)
+            var b = LassoStroke(displayID: 1, points: second, startedAt: 1, endedAt: 2)
+            b.isClosed = true
+            let markB = MarkItem(number: 2, stroke: b,
+                                 bubble: LassoController.placeBubble(around: second, in: size, avoiding: []))
+            markB.badge = LassoGeometry.badgeAnchor(for: second, in: size)
+            markB.isDrawing = false
+            let badgeB = CGRect(x: markB.badge.x - 15, y: markB.badge.y - 15, width: 30, height: 30)
+            let coveredBefore = bubbleA.intersects(badgeB) || bubbleA.intersects(markB.stroke.bounds)
+            LassoController.reflowBubbles([markA, markB], on: 1, in: size)
+            let after = LassoController.bubbleRect(markA.bubble, text: markA.note.shownText)
+            check(coveredBefore && !after.intersects(badgeB) && !after.intersects(markB.stroke.bounds.insetBy(dx: -6, dy: -6)),
+                  "an earlier note moves off a newer mark (covered before: \(coveredBefore))")
+        }
+
         check(problems.isEmpty, "no problems reported (\(problems.joined(separator: "; ")))")
         controller.cancel()
         return lines

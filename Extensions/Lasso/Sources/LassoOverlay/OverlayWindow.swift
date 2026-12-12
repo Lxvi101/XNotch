@@ -259,8 +259,10 @@ final class DisplayOverlay {
 
     func close() {
         stopTakingInput()
-        metal.stop()
+        // Off screen first: a stalled GPU can then only delay freeing memory,
+        // never leave the overlay up.
         panel.orderOut(nil)
+        metal.stop()
         panel.close()
         isShown = false
     }

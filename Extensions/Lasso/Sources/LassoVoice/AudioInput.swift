@@ -95,7 +95,9 @@ final class AudioInput: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let emit: @Sendable (AudioEvent) -> Void
     private let language: String?
-    private let wantsCaptions: Bool
+    /// Run this Mac's recognizer on every chunk. Its words may be needed for the
+    /// note even when they aren't shown while speaking (see `VoiceCapture`).
+    private let recognizes: Bool
 
     // Everything below belongs to `queue`.
     private var resampler: Resampler?
@@ -109,9 +111,9 @@ final class AudioInput: @unchecked Sendable {
     private var meter = LevelMeter()
     private var configObserver: NSObjectProtocol?
 
-    init(language: String?, liveCaptions: Bool, emit: @escaping @Sendable (AudioEvent) -> Void) {
+    init(language: String?, recognizes: Bool, emit: @escaping @Sendable (AudioEvent) -> Void) {
         self.language = language
-        self.wantsCaptions = liveCaptions
+        self.recognizes = recognizes
         // Main thread, in order: the session's bookkeeping relies on opened → captions → closed.
         self.emit = { event in DispatchQueue.main.async { emit(event) } }
     }
@@ -133,7 +135,7 @@ final class AudioInput: @unchecked Sendable {
         queue.async { [self] in
             guard !running else { return }
             self.target = target
-            if wantsCaptions, !captionsTried {
+            if recognizes, !captionsTried {
                 captionsTried = true
                 let emit = self.emit
                 captions = LiveCaptions(language: language) { seq, text, isFinal in

@@ -16,6 +16,14 @@ enum CropPlanner {
     static let inkShare: CGFloat = 0.10
     /// …or most of one stroke.
     static let strokeShare: CGFloat = 0.5
+    /// Room kept above an underline (an open, mostly horizontal stroke) for the
+    /// text it is under: a share of its length, within these bounds, in points.
+    static let underlineContext: ClosedRange<CGFloat> = 80...180
+    /// Element frames bigger than this share of the display (a whole web area,
+    /// a window) say nothing about the mark and are ignored.
+    static let elementMaxShare: CGFloat = 0.5
+    /// An element frame counts only when it is this close to the mark's ink.
+    static let elementReach: CGFloat = 48
 
     /// The part of the display to export, in display-local points.
     static func crop(for marks: [LassoMark], in shot: DisplayShot) -> CGRect {
@@ -29,8 +37,7 @@ enum CropPlanner {
         }
 
         let strokes = marks.map { inkPoints($0.stroke.points) }
-        let inkBox = strokes.reduce(CGRect.null) { $0.union(LassoGeometry.bounds(of: $1)) }
-            .insetBy(dx: -12, dy: -12)
+        let inkBox = subjectBox(for: marks, strokes: strokes, in: display).insetBy(dx: -12, dy: -12)
 
         let windows = windowsUnder(strokes, in: shot)
         if windows.isEmpty {
@@ -42,6 +49,35 @@ enum CropPlanner {
         }
         let union = windows.reduce(inkBox) { $0.union($1.frame) }
         return finish(union.insetBy(dx: -margin, dy: -margin), in: display)
+    }
+
+    /// What the marks are about: their ink, the elements they were found on, and
+    /// room above underlines for the line of text they underline.
+    static func subjectBox(for marks: [LassoMark], strokes: [[CGPoint]], in display: CGRect) -> CGRect {
+        var box = CGRect.null
+        for (mark, points) in zip(marks, strokes) {
+            let ink = LassoGeometry.bounds(of: points)
+            guard !ink.isNull else { continue }
+            box = box.union(ink)
+            if !mark.stroke.isClosed, ink.width >= 40, ink.width >= 3 * max(ink.height, 1) {
+                let reach = min(max(ink.width * 0.35, underlineContext.lowerBound), underlineContext.upperBound)
+                box = box.union(CGRect(x: ink.minX, y: ink.minY - reach, width: ink.width, height: reach))
+            }
+            for element in mark.target?.elements ?? [] where isTrustworthy(element.frame, near: ink, in: display) {
+                box = box.union(element.frame)
+            }
+        }
+        return box
+    }
+
+    /// A real, finite, on-display frame of sensible size, next to the ink.
+    static func isTrustworthy(_ frame: CGRect, near ink: CGRect, in display: CGRect) -> Bool {
+        guard !frame.isNull, !frame.isInfinite,
+              [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite),
+              frame.width >= 2, frame.height >= 2 else { return false }
+        guard frame.width * frame.height <= display.width * display.height * elementMaxShare else { return false }
+        guard frame.intersects(display) else { return false }
+        return frame.insetBy(dx: -elementReach, dy: -elementReach).intersects(ink)
     }
 
     /// Windows holding at least 10% of the ink, or most of one stroke, frontmost first.

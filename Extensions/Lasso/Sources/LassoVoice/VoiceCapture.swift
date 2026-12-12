@@ -42,7 +42,8 @@ public struct TranscriptionConfig: Sendable, Hashable {
     public var source: TranscriptionSource
     /// BCP-47 like "en"; nil detects it.
     public var language: String?
-    /// On-device live words while speaking.
+    /// Show this Mac's words while speaking. Only what is shown: the recognizer
+    /// still runs when its words are needed for the note (see `runsLocalRecognition`).
     public var liveCaptions: Bool
 
     public init(source: TranscriptionSource, language: String?, liveCaptions: Bool) {
@@ -50,18 +51,48 @@ public struct TranscriptionConfig: Sendable, Hashable {
         self.language = language
         self.liveCaptions = liveCaptions
     }
+
+    /// Whether this Mac's recognizer listens along. Always for "This Mac" (its
+    /// words are the note) and for Automatic (its words are the last fallback);
+    /// for a chosen service only to show live captions.
+    var runsLocalRecognition: Bool {
+        switch source {
+        case .onDevice, .automatic: true
+        case .chatGPT, .openAIKey: liveCaptions
+        }
+    }
 }
 
-/// Why the microphone couldn't open.
+/// Why the microphone couldn't open, or why what it heard couldn't be written down.
 public enum VoiceCaptureError: Error, Sendable, LocalizedError {
     case microphoneNotAllowed
     case noMicrophone
+    /// Speech is to be written down on this Mac, and Speech Recognition isn't allowed.
+    case speechRecognitionNotAllowed
+    /// Speech is to be written down on this Mac, and it can't recognize the language on-device.
+    case speechRecognitionUnavailable
 
     public var errorDescription: String? {
         switch self {
         case .microphoneNotAllowed: "XNotch isn't allowed to use the microphone."
         case .noMicrophone: "No microphone is connected."
+        case .speechRecognitionNotAllowed: "XNotch isn't allowed to use Speech Recognition."
+        case .speechRecognitionUnavailable: "This Mac can't recognize speech in this language on-device."
         }
+    }
+
+    /// Throws when nothing would write speech down: this Mac's recognizer can't
+    /// run, and it is the only way (`.onDevice`, or `.automatic` with no service ready).
+    /// Checked before recording, so a session never records notes that come back empty.
+    static func checkRecognition(source: TranscriptionSource, speechAuthorized: Bool,
+                                 speechSupported: () -> Bool, serviceReady: () -> Bool) throws {
+        switch source {
+        case .chatGPT, .openAIKey: return
+        case .onDevice, .automatic: break
+        }
+        if speechAuthorized, speechSupported() { return }
+        if source == .automatic, serviceReady() { return }
+        throw speechAuthorized ? VoiceCaptureError.speechRecognitionUnavailable : .speechRecognitionNotAllowed
     }
 }
 
@@ -102,17 +133,23 @@ public final class VoiceCapture {
     @ObservationIgnored private var voiced: [Int: TimeInterval] = [:]
     @ObservationIgnored private var ended = false
 
-    /// How long a chunk without a service waits for this Mac's final words.
+    /// How long a chunk without (or failed by) a service waits for this Mac's final words.
     static let captionGrace: Duration = .milliseconds(1500)
 
     public init(config: TranscriptionConfig) {
         self.config = config
-        transcriber = config.source == .onDevice ? nil : TranscriptionService(config: config)
-        makeInput = { emit in AudioInput(language: config.language, liveCaptions: config.liveCaptions, emit: emit) }
+        let service = TranscriptionService(config: config)
+        transcriber = config.source == .onDevice ? nil : service
+        makeInput = { emit in AudioInput(language: config.language, recognizes: config.runsLocalRecognition, emit: emit) }
         micReady = {
             guard VoicePermissions.micAuthorized else { throw VoiceCaptureError.microphoneNotAllowed }
             guard AudioInput.hasInputDevice else { throw VoiceCaptureError.noMicrophone }
+            try VoiceCaptureError.checkRecognition(
+                source: config.source, speechAuthorized: VoicePermissions.speechAuthorized,
+                speechSupported: { LiveCaptions.recognizer(for: config.language)?.supportsOnDeviceRecognition == true },
+                serviceReady: { service.resolveChatGPT().status.isReady || service.resolveOpenAI().status.isReady })
         }
+        book.showsLive = config.liveCaptions
     }
 
     /// For tests: no microphone; feed `handle(_:)` instead.
@@ -121,6 +158,7 @@ public final class VoiceCapture {
         self.transcriber = transcriber
         makeInput = { _ in nil }
         micReady = {}
+        book.showsLive = config.liveCaptions
     }
 
     /// Opens the microphone (or closes it). Throws when there is no microphone
@@ -189,6 +227,7 @@ public final class VoiceCapture {
         for task in tasks.values { task.cancel() }
         tasks = [:]
         book = NoteBook()
+        book.showsLive = config.liveCaptions
         unclosed = []
         onUpdate = nil
     }
@@ -251,14 +290,16 @@ public final class VoiceCapture {
         case .failure(is CancellationError):
             return
         case .failure:
-            book.setRemote(seq: seq, .failed)
-            publish(chunk.target)
+            // This Mac's words stand in, once its recognizer has finished the chunk.
+            settleLocally(seq: seq, target: chunk.target, failed: true)
         }
     }
 
-    /// The note is this Mac's words, once its recognizer has finished the chunk.
-    private func settleLocally(seq: Int, target: UUID?) {
-        book.setRemote(seq: seq, .local)
+    /// The note is this Mac's words, once its recognizer has finished the chunk
+    /// (or `captionGrace` has passed). `failed`: the service failed, and the note
+    /// says so once settled.
+    private func settleLocally(seq: Int, target: UUID?, failed: Bool = false) {
+        book.setRemote(seq: seq, failed ? .failed : .local)
         publish(target)
         guard book.chunk(seq)?.isComplete == false else { return }
         Task { [weak self] in

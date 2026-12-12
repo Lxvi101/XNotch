@@ -95,7 +95,7 @@ struct NoteBook {
         case done(String)
         /// No service: this Mac's words are the note, once its recognizer is done.
         case local
-        /// The service failed; this Mac's words stand in.
+        /// The service failed; this Mac's words stand in, once its recognizer is done.
         case failed
     }
 
@@ -114,14 +114,24 @@ struct NoteBook {
 
         var isComplete: Bool {
             switch remote {
-            case .done, .failed: true
-            case .local: liveFinal
+            case .done: true
+            case .local, .failed: liveFinal
             case .recording, .sending: false
             }
+        }
+
+        /// What is shown while the chunk is still going: this Mac's words only
+        /// when live captions are on.
+        func shownText(showsLive: Bool) -> String {
+            if case let .done(text) = remote { return text }
+            return showsLive || isComplete ? live : ""
         }
     }
 
     private(set) var chunks: [Chunk] = []
+    /// Live captions on: this Mac's words are shown while speaking. Off, they
+    /// only show once they are a chunk's settled text.
+    var showsLive = true
     /// Last update sent per target, so an unchanged one isn't sent again.
     private var sent: [UUID?: NoteUpdate] = [:]
 
@@ -155,8 +165,16 @@ struct NoteBook {
     func target(of seq: Int) -> UUID?? { chunk(seq).map(\.target) }
 
     func text(for target: UUID?) -> String {
-        chunks.filter { $0.target == target }
-            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        joined(chunks.filter { $0.target == target }.map(\.text))
+    }
+
+    /// What updates show for `target` (see `showsLive`).
+    func shownText(for target: UUID?) -> String {
+        joined(chunks.filter { $0.target == target }.map { $0.shownText(showsLive: showsLive) })
+    }
+
+    private func joined(_ texts: [String]) -> String {
+        texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
     }
@@ -175,7 +193,7 @@ struct NoteBook {
         let hasChunks = chunks.contains { $0.target == target }
         let next: NoteUpdate
         if hasChunks {
-            next = NoteUpdate(target: target, text: text(for: target), phase: phase(for: target))
+            next = NoteUpdate(target: target, text: shownText(for: target), phase: phase(for: target))
         } else {
             guard let last = sent[target], !(last.text.isEmpty && last.phase == .final) else { return nil }
             next = NoteUpdate(target: target, text: "", phase: .final)

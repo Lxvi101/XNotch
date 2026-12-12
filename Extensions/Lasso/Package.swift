@@ -31,7 +31,7 @@ let package = Package(
             "LassoCore", "LassoRender", "LassoVoice", "LassoOutput", "LassoInspect", "LassoOverlay"
         ]),
         // Renders the effects offscreen to PNG frames, for tuning them without a screen.
-        .executableTarget(name: "LassoPreview", dependencies: ["LassoCore", "LassoRender"], path: "Tools/LassoPreview"),
+        .executableTarget(name: "LassoPreview", dependencies: ["LassoCore", "LassoRender", "LassoOverlay", "LassoOutput"], path: "Tools/LassoPreview"),
         .testTarget(name: "LassoCoreTests", dependencies: ["LassoCore"]),
         .testTarget(name: "LassoVoiceTests", dependencies: ["LassoCore", "LassoVoice"]),
         .testTarget(name: "LassoOutputTests", dependencies: ["LassoCore", "LassoOutput"]),

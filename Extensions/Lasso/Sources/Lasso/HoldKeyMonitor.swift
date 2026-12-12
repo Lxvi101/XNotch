@@ -70,8 +70,9 @@ final class HoldKeyMonitor {
     /// enough that holding feels immediate.
     static let holdDelay: TimeInterval = 0.22
 
-    private let onPress: () -> Void
-    private let onRelease: () -> Void
+    /// Each gets the time (system uptime) the key really went down or came up.
+    private let onPress: (TimeInterval) -> Void
+    private let onRelease: (TimeInterval) -> Void
     private(set) var key: HoldKey?
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -88,7 +89,7 @@ final class HoldKeyMonitor {
     /// Whether no key was pressed and nothing clicked since `uptime`; tests replace it.
     var quiet: (_ since: TimeInterval) -> Bool = HoldKeyMonitor.nothingPressed(since:)
 
-    init(onPress: @escaping () -> Void, onRelease: @escaping () -> Void) {
+    init(onPress: @escaping (TimeInterval) -> Void, onRelease: @escaping (TimeInterval) -> Void) {
         self.onPress = onPress
         self.onRelease = onRelease
     }
@@ -111,7 +112,7 @@ final class HoldKeyMonitor {
 
     /// Stops watching; a hold under way ends as if the key came up.
     func stop() {
-        if isHolding { finishHold() }
+        if isHolding { finishHold(at: ProcessInfo.processInfo.systemUptime) }
         reset()
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
@@ -143,7 +144,7 @@ final class HoldKeyMonitor {
             return
         }
         if !down {
-            keyCameUp(downAt: downAt)
+            keyCameUp(downAt: downAt, at: uptime)
         } else if !isHolding, !key.others(flags).isEmpty {
             // ⌘⇧… or both ⌥ keys: a shortcut, not Lasso.
             lone = false
@@ -163,27 +164,27 @@ final class HoldKeyMonitor {
         }
         isHolding = true
         startWatchdog()
-        onPress()
+        onPress(downAt)
     }
 
-    private func keyCameUp(downAt: TimeInterval) {
+    private func keyCameUp(downAt: TimeInterval, at uptime: TimeInterval) {
         startTimer?.invalidate()
         startTimer = nil
         if isHolding {
-            finishHold()
+            finishHold(at: uptime)
         } else if lone, quiet(downAt) {
             // A tap: let go before it counted as a hold, nothing else pressed.
-            onPress()
-            onRelease()
+            onPress(downAt)
+            onRelease(uptime)
         }
         reset()
     }
 
-    private func finishHold() {
+    private func finishHold(at uptime: TimeInterval) {
         isHolding = false
         watchdog?.invalidate()
         watchdog = nil
-        onRelease()
+        onRelease(uptime)
     }
 
     private func reset() {
@@ -214,7 +215,7 @@ final class HoldKeyMonitor {
             watchdogMisses = 0
         } else {
             watchdogMisses += 1
-            if watchdogMisses >= 2 { keyCameUp(downAt: downAt) }
+            if watchdogMisses >= 2 { keyCameUp(downAt: downAt, at: ProcessInfo.processInfo.systemUptime) }
         }
     }
 

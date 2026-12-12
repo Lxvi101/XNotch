@@ -351,8 +351,9 @@ public final class LassoRenderer {
             return
         }
         // Never block the main thread for long on a stalled GPU (the overlay
-        // must stay escapable): after 100 ms draw with a one-off buffer instead.
-        let gotSlot = inFlight.wait(timeout: .now() + 0.1) == .success
+        // must stay escapable, on every display at once): after a few
+        // milliseconds draw with a one-off buffer instead.
+        let gotSlot = inFlight.wait(timeout: .now() + 0.004) == .success
         if gotSlot {
             let semaphore = inFlight
             commandBuffer.addCompletedHandler { _ in semaphore.signal() }
