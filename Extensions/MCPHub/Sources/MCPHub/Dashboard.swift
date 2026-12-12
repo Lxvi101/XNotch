@@ -56,10 +56,18 @@ struct Dashboard: View {
                                 row(server)
                             }
                         }
-                        // Keep the last row clear of the notch's rounded bottom corners.
-                        .padding(.bottom, 18)
+                        .padding(.top, 6)
+                        // Lets the last row scroll fully out of the bottom fade.
+                        .padding(.bottom, 30)
                     }
                     .scrollIndicators(.never)
+                    // The host clips the page to a hard rectangle. Rows dissolve at both
+                    // edges instead of being cut, as in Walkie's conversation list.
+                    .mask(VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 8)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 36)
+                    })
                 }
             }.font(.system(size: 12)).padding(.horizontal, 4)
         } else {
