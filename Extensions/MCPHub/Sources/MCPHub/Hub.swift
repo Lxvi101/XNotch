@@ -107,7 +107,7 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
 
     var pages: [NotchPageDescriptor] {
         [NotchPageDescriptor(id: "hub", title: "MCP", symbol: "point.3.connected.trianglepath.dotted",
-                             contentHeight: 224, badge: snapshot?.running)]
+                             contentHeight: 300, badge: snapshot?.running)]
     }
 
     func makePageView(for page: NotchPageDescriptor, context: NotchPageContext) -> AnyView {

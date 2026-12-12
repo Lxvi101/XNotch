@@ -4,6 +4,26 @@ struct Dashboard: View {
     @ObservedObject var model: HubExtension
 
     var body: some View {
+        // The notch is always black, so draw for a dark background whatever the system appearance.
+        content
+            .environment(\.colorScheme, .dark)
+            .foregroundStyle(.white)
+    }
+
+    /// Running and failing servers first, then the rest that are on, then the ones switched off.
+    private func ordered(_ servers: [Snapshot.Server]) -> [Snapshot.Server] {
+        func rank(_ s: Snapshot.Server) -> Int {
+            switch (s.state, s.enabled) {
+            case ("running", _): 0
+            case ("error", _): 1
+            case (_, true): 2
+            default: 3
+            }
+        }
+        return servers.sorted { (rank($0), $0.name) < (rank($1), $1.name) }
+    }
+
+    @ViewBuilder private var content: some View {
         if let snapshot = model.snapshot {
             VStack(spacing: 10) {
                 HStack(spacing: 7) {
@@ -32,11 +52,14 @@ struct Dashboard: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 4) {
-                            ForEach(snapshot.servers, id: \.name) { server in
+                            ForEach(ordered(snapshot.servers), id: \.name) { server in
                                 row(server)
                             }
                         }
+                        // Keep the last row clear of the notch's rounded bottom corners.
+                        .padding(.bottom, 18)
                     }
+                    .scrollIndicators(.never)
                 }
             }.font(.system(size: 12)).padding(.horizontal, 4)
         } else {
