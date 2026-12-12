@@ -126,3 +126,15 @@ They use synthetic subprocesses and a loopback HTTP server. They never
 migrate live client settings. The hub supports tools, prompts and resources.
 Upstream sampling, roots, elicitation, OAuth flows, legacy SSE endpoints
 and general bidirectional request forwarding are outside this draft.
+
+## Visual checks
+
+The dashboard uses synthetic server and approval data. The wave and fire
+frames use a test grid with the production Metal shader and border layers.
+These are fixture renders. Live desktop capture requires Screen Recording.
+
+![Notch page with an approval request](Docs/dashboard.png)
+
+![Shockwave refraction on a test grid](Docs/wave.jpg)
+
+![Settled border on a test grid](Docs/fire.jpg)
