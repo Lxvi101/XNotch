@@ -22,6 +22,8 @@ jobs:
       - name: Install XcodeGen
         # Extensions/Notchcast/prepare.sh generates the Notchcast project with it.
         run: command -v xcodegen || brew install xcodegen
+      - name: Add Rust targets for MCP Hub
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Build and verify universal app
         run: |
           scripts/build_app.sh
@@ -50,6 +52,8 @@ jobs:
           sudo xcode-select -s "$XCODE_PATH"
       - name: Test the link, Cloud Links, iPhone & iPad, Vitals, Computer Use, Notes and Drives
         run: |
+          cargo test --manifest-path Extensions/MCPHub/Rust/Cargo.toml --locked
+          swift test --package-path Extensions/MCPHub
           swift test --package-path Shared/XNotchLink
           swift test --package-path Extensions/Cloud
           swift test --package-path Extensions/Companion

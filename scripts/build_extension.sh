@@ -47,6 +47,11 @@ cp "$BIN/lib$PRODUCT.dylib" "$BUNDLE/Contents/MacOS/$PRODUCT"
 cp "$MANIFEST" "$BUNDLE/Contents/Resources/extension.json"
 [[ -d "$PKG/Resources" ]] && cp -R "$PKG/Resources/" "$BUNDLE/Contents/Resources/"
 
+# SwiftPM resource bundles used by linked libraries must travel with the extension.
+for RESOURCE in "$BIN"/Aurora_Aurora.bundle(N/); do
+    ditto "$RESOURCE" "$BUNDLE/Contents/Resources/${RESOURCE:t}"
+done
+
 # XNotchKit is already loaded by the app; point the extension at the app's copy.
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$BUNDLE/Contents/MacOS/$PRODUCT" 2>/dev/null
 
