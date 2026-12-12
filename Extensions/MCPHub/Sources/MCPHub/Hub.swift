@@ -60,9 +60,13 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
     func activate(host: ExtensionHost) throws {
         self.host = host
         lock.configure(host.storage.defaults)
+        lock.setHubLock = { [weak self] active in
+            self?.send(["lock": active, "trim": active])
+        }
         polling = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refresh(Data("{}".utf8))
+                let payload = self?.lock.active == true ? #"{"lock":true}"# : "{}"
+                await self?.refresh(Data(payload.utf8))
                 try? await Task.sleep(for: .seconds(self?.snapshot == nil ? 8 : 2))
             }
         }

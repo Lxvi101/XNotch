@@ -1,24 +1,87 @@
 import AppKit
+import Aurora
 import MetalKit
 import ScreenCaptureKit
+import SwiftUI
 
-/// Only the first second needs a drawable. Afterwards the compositor moves four
-/// narrow strips of precomputed noise, without a display link in the app.
+/// Median sRGB samples from the upload pill (frame 300) and success ring (486).
+enum Rim {
+    static let colors: [SIMD3<Float>] = [
+        .init(231, 201, 210), .init(218, 204, 239), .init(189, 219, 247),
+        .init(203, 243, 246), .init(245, 226, 202), .init(219, 244, 223)
+    ].map { $0 / 255 }
+    static let palette = AuroraGlow.Palette(base: colors[3], anchors: [colors[0], colors[1], colors[2], colors[4]])
+}
+
+private final class Visibility: ObservableObject {
+    @Published var visible = true
+}
+
+private struct AuroraEdge: View {
+    @ObservedObject var state: Visibility
+    let animated: Bool
+    let intro: Bool
+    var body: some View {
+        if animated {
+            AuroraGlow(.standard)
+                .palette(Rim.palette)
+                .cornerRadius(14).borderWidth(4.5).glowSize(48)
+                .introStyle(.thicknessGrow).introDuration(0.52)
+                .introOnAppear(intro).burstsOnAppear(intro)
+                .washSweepDuration(0.45).washPeak(0.07)
+                .speed(0.14).isVisible(state.visible)
+                .outroStyle(.dissolve).outroDuration(0.48)
+                .ignoresSafeArea()
+        } else {
+            let gradient = AngularGradient(colors: Rim.colors.map {
+                Color(red: Double($0.x), green: Double($0.y), blue: Double($0.z))
+            }, center: .center)
+            RoundedRectangle(cornerRadius: 14).strokeBorder(gradient, lineWidth: 3)
+                .background(RoundedRectangle(cornerRadius: 14).strokeBorder(gradient, lineWidth: 12).blur(radius: 12))
+        }
+    }
+}
+
 @MainActor
 final class Overlay {
     private var panels: [NSPanel] = []
     private var tasks: [Task<Void, Never>] = []
-    private var observers: [NSObjectProtocol] = []
+    private var observer: NSObjectProtocol?
+    private var visibility = Visibility()
+    private var animatedAurora = false
+    private var retiring: [NSPanel] = []
+    private var outro: Task<Void, Never>?
 
-    func start(still: Bool) {
-        stop()
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-                                             object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.start(still: still) }
-        })
+    func start(still: Bool, aurora: Bool, fixture: CGImage? = nil) {
+        stop(immediate: true)
         let reduced = still || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let texture = Self.embers()
+        if !reduced && fixture == nil { Self.explainCapture() }
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.observer != nil else { return }
+                self.clear()
+                self.present(reduced: reduced, aurora: aurora, intro: false, fixture: nil)
+            }
+        }
+        present(reduced: reduced, aurora: aurora, intro: !reduced, fixture: fixture)
+    }
+
+    private static func explainCapture() {
+        let key = "MCPHub.ExplainedScreenCapture"
+        guard !CGPreflightScreenCaptureAccess(), !UserDefaults.standard.bool(forKey: key) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Refract the desktop during Lock-in?"
+        alert.informativeText = "XNotch uses Screen Recording to take one still image per display when Lock-in starts. It stays in memory during the wave and is never saved or sent. Without access, you’ll see a glow instead."
+        alert.addButton(withTitle: "Request Screen Recording")
+        alert.addButton(withTitle: "Use Glow Only")
+        UserDefaults.standard.set(true, forKey: key)
+        if alert.runModal() == .alertFirstButtonReturn { _ = CGRequestScreenCaptureAccess() }
+    }
+
+    private func present(reduced: Bool, aurora: Bool, intro: Bool, fixture: CGImage?) {
+        animatedAurora = aurora && !reduced
+        visibility = Visibility()
         for screen in NSScreen.screens {
             let frame = screen.frame
             let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -35,29 +98,64 @@ final class Overlay {
             guard let view = panel.contentView else { continue }
             view.wantsLayer = true
             let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-            tasks.append(Task {
-                let image = reduced ? nil : await Self.snapshot(id)
+            tasks.append(Task { [visibility] in
+                let image = intro && fixture == nil ? await Self.snapshot(id) : fixture
                 guard !Task.isCancelled else { return }
-                let wave = reduced ? nil : Wave(frame: view.bounds, image: image)
+                let wave = intro ? Wave(frame: view.bounds, image: image) : nil
                 if let wave { view.addSubview(wave) }
+                defer {
+                    wave?.isPaused = true
+                    wave?.removeFromSuperview()
+                }
                 panel.orderFrontRegardless()
-                if wave != nil { try? await Task.sleep(for: .milliseconds(880)) }
+                if wave != nil {
+                    // Inverse of the wave's ease-out radius at the first side or bottom edge.
+                    let radius = min(frame.width / 2, frame.height) / hypot(frame.width / 2, frame.height)
+                    let delay = 1.48 * (1 - pow(1 - radius / 1.14, 1 / 1.45))
+                    try? await Task.sleep(for: .seconds(delay))
+                }
                 guard !Task.isCancelled else { return }
-                Self.border(view, texture: texture, still: reduced)
-                try? await Task.sleep(for: .milliseconds(400))
-                wave?.isPaused = true
-                wave?.removeFromSuperview()
+                if aurora {
+                    let glow = NSHostingView(rootView: AuroraEdge(state: visibility, animated: !reduced, intro: intro))
+                    glow.frame = view.bounds
+                    view.addSubview(glow)
+                } else {
+                    Self.border(view, texture: Self.embers(), still: reduced)
+                }
+                if let wave {
+                    while !Task.isCancelled && !wave.finished {
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
+                }
             })
         }
     }
 
-    func stop() {
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers.removeAll()
+    private func clear() {
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
-        panels.forEach { $0.orderOut(nil) }
+        panels.forEach { $0.orderOut(nil); $0.contentView = nil }
         panels.removeAll()
+    }
+
+    func stop(immediate: Bool = false) {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        outro?.cancel()
+        retiring.forEach { $0.orderOut(nil); $0.contentView = nil }
+        retiring.removeAll()
+        if animatedAurora && !immediate && !panels.isEmpty {
+            visibility.visible = false
+            retiring = panels
+            panels = []
+            let windows = retiring
+            outro = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(520))
+                windows.forEach { $0.orderOut(nil); $0.contentView = nil }
+                if !Task.isCancelled { self?.retiring.removeAll() }
+            }
+        }
+        clear()
     }
 
     private static func snapshot(_ id: CGDirectDisplayID?) async -> CGImage? {
@@ -66,7 +164,7 @@ final class Overlay {
               let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let config = SCStreamConfiguration()
-        config.width = min(2560, display.width * 2)
+        config.width = Int(CGDisplayCopyDisplayMode(id)?.pixelWidth ?? display.width)
         config.height = config.width * display.height / display.width
         config.showsCursor = false
         return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
@@ -148,6 +246,8 @@ final class Wave: MTKView, MTKViewDelegate {
     private var texture: MTLTexture?
     private var hasCapture = false
     private var start: CFTimeInterval?
+    private let created = CACurrentMediaTime()
+    var finished: Bool { CACurrentMediaTime() - (start ?? created) >= 1.5 }
 
     init?(frame: CGRect, image: CGImage?) {
         guard let gpu = MTLCreateSystemDefaultDevice() else { return nil }
@@ -186,6 +286,9 @@ final class Wave: MTKView, MTKViewDelegate {
                                   Float(now - (start ?? now)), hasCapture ? 1 : 0)
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&params, length: 16, index: 0)
+        Rim.colors.withUnsafeBytes { bytes in
+            encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+        }
         encoder.setFragmentTexture(texture, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
@@ -201,35 +304,42 @@ final class Wave: MTKView, MTKViewDelegate {
     }
     float randomCell(float2 p) { return fract(sin(dot(p,float2(41.31,289.1)))*43758.5); }
     fragment float4 front(float4 pos [[position]], constant float4 &s [[buffer(0)]],
-                          texture2d<float> desktop [[texture(0)]]) {
+                          constant float3 *rim [[buffer(1)]], texture2d<float> desktop [[texture(0)]]) {
         float2 uv = pos.xy / s.xy, p = pos.xy - float2(s.x*.5,0);
         float extent = length(float2(s.x*.5,s.y));
         float r = length(p)/extent;
-        float d = r - (1.0-pow(max(0.,1.-s.z*.8),1.6))*1.15;
-        if (d > .1 || d < -.55) return 0;
+        float d = r - (1.-pow(max(0.,1.-s.z/1.48),1.45))*1.14;
+        float fade = 1.-smoothstep(.88,1.48,s.z);
+        constexpr sampler smp(filter::linear, address::clamp_to_edge);
         float2 dir = p/max(length(p),1.);
-        float lens = exp(-680.*d*d);
-        float wake = exp(-16.*abs(d+.055)) * (1.-smoothstep(-.04,.04,d));
-        float fade = 1.-smoothstep(.88,1.22,s.z);
-        float3 tint = mix(float3(1,.27,.12),float3(1,.76,.35), .5+.5*sin(46.*d+dir.x*6.));
-        float2 grid = pos.xy/13.;
+        float lens = exp(-580.*d*d);
+        float wake = exp(-15.*abs(d+.052))*(1.-smoothstep(-.04,.04,d));
+        float phase = fract(.58 + .41*dir.x + .21*sin(dir.y*8.+s.z*3.) + d*2.7)*5.;
+        uint index = uint(phase);
+        float3 tint = mix(rim[index],rim[(index+1)%5],smoothstep(0.,1.,fract(phase)));
+        tint = mix(tint,rim[5],smoothstep(.56,1.22,s.z)*.85);
+        float2 grid = pos.xy / 12.;
         float seed = randomCell(floor(grid));
-        float spark = step(.93,seed)*(1.-smoothstep(0.,.115,length(fract(grid)-.5)));
-        float glow = .27*wake + .28*exp(-6000.*d*d) + spark*wake;
+        float2 center = .25+.5*float2(seed,randomCell(floor(grid)+7.));
+        float spark = step(.93,seed)*(1.-smoothstep(.018,.138,length(fract(grid)-center)));
+        float glow = .38*wake + .19*exp(-5000.*d*d) + spark*wake;
         float3 color = tint*glow;
         float alpha = min(1.,glow);
-        if (s.w > 0 && lens > .001) {
-            constexpr sampler smp(filter::linear, address::clamp_to_edge);
-            float2 offset = dir*extent/s.xy;
-            float2 q = uv + offset * (.026*lens*cos(d*58.));
-            float3 blur = 0;
-            for (int i=-4; i<=4; i++) {
-                float2 a = q+offset*lens*.0018*float(i);
-                blur += float3(desktop.sample(smp,a+offset*lens*.002).r,
-                               desktop.sample(smp,a).g,desktop.sample(smp,a-offset*lens*.002).b);
+        if (s.w > 0) {
+            float3 base = desktop.sample(smp,uv).rgb;
+            if (lens > .001) {
+                float2 offset = dir*extent/s.xy;
+                float2 q = uv + offset * (.029*lens*cos(d*58.));
+                float3 blur = 0;
+                for (int i=-6; i<=6; i++) {
+                    float2 a = q+offset*lens*.0016*float(i);
+                    blur += float3(desktop.sample(smp,a+offset*lens*.0028).r,
+                                   desktop.sample(smp,a).g,desktop.sample(smp,a-offset*lens*.0028).b);
+                }
+                base = mix(base,blur/13.,lens);
             }
-            color += blur*(lens/9.)*(1.-alpha);
-            alpha += lens*(1.-alpha);
+            color += base*(1.-alpha);
+            alpha = 1.;
         }
         return float4(color,alpha)*fade;
     }

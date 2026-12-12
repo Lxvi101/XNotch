@@ -53,6 +53,7 @@ jobs:
       - name: Test the link, Cloud Links, iPhone & iPad, Vitals, Computer Use, Notes and Drives
         run: |
           cargo test --manifest-path Extensions/MCPHub/Rust/Cargo.toml --locked
+          swift test --package-path Extensions/MCPHub
           swift test --package-path Shared/XNotchLink
           swift test --package-path Extensions/Cloud
           swift test --package-path Extensions/Companion
