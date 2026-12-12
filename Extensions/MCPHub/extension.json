@@ -1,0 +1,11 @@
+{
+  "id": "mcp-hub",
+  "name": "MCP Hub",
+  "version": "0.1.0",
+  "summary": "Share MCP servers across coding sessions, review tool requests and free idle memory.",
+  "symbol": "point.3.connected.trianglepath.dotted",
+  "tint": "#72DBBA",
+  "principalClass": "MCPHubPrincipal",
+  "kit": { "abi": 3, "minAPI": "1.11.0" },
+  "creator": { "name": "XNotch" }
+}
