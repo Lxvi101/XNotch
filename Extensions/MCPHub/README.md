@@ -114,7 +114,10 @@ and again after 3, 10 and 20 seconds. Other processes affect the result.
   On a crash, reopen XNotch with the extension enabled to run recovery.
 
 Entering Lock-in plays one sequence of about 2.8 seconds on each display.
-A shockwave leaves the notch with an iridescent rim and a green trail.
+A shockwave leaves the notch and warps the desktop like a pressure wave.
+Content bulges outward ahead of the front and is pulled in behind it, then
+springs back. A wide band around the front goes soft and doubled, with its
+colour channels split. A thin iridescent rim and a green trail ride on it.
 When it reaches the nearest edge, an Aurora glow bursts in along the
 screen edges, holds briefly and dissolves. Then each overlay window
 closes, and its Metal view and SwiftUI timeline stop. Nothing draws while
@@ -123,8 +126,8 @@ no effect.
 
 The first animated activation explains the optional Screen Recording
 permission. A single still per display feeds the wave's refraction and is
-discarded with the window. Without access the wave draws only its glow and
-specks. The still's brightness sets how saturated the colours get; without
+discarded with the window. Without access there is nothing to warp, so
+the wave draws only its rim, trail and specks. The still's brightness sets how saturated the colours get; without
 a still, the system appearance does. With Reduce Motion the edge glow only
 fades in and out, without capture or a wave.
 

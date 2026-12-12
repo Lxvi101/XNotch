@@ -274,7 +274,10 @@ final class WaveRenderer {
         spec.fragmentFunction = library.makeFunction(name: "front")
         spec.colorAttachments[0].pixelFormat = pixelFormat
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: spec) else { return nil }
-        let capture = image.flatMap { try? MTKTextureLoader(device: device).newTexture(cgImage: $0, options: [.SRGB: false]) }
+        // Mipmaps let each blur tap read a pre-filtered level, so a wide blur needs few taps.
+        let capture = image.flatMap {
+            try? MTKTextureLoader(device: device).newTexture(cgImage: $0, options: [.SRGB: false, .generateMipmaps: true])
+        }
         guard let texture = capture ?? device.makeTexture(descriptor: .texture2DDescriptor(
             pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)) else { return nil }
         self.device = device
@@ -308,29 +311,45 @@ final class WaveRenderer {
     float4 over(float4 under, float3 color, float alpha) { return float4(color * alpha, alpha) + under * (1. - alpha); }
     fragment float4 front(float4 pos [[position]], constant float4 &s [[buffer(0)]],
                           constant Look &look [[buffer(1)]], texture2d<float> desktop [[texture(0)]]) {
-        constexpr sampler smp(filter::linear, address::clamp_to_edge);
-        float2 uv = pos.xy / s.xy, p = pos.xy - float2(s.x * .5, 0);
+        constexpr sampler smp(filter::linear, mip_filter::linear, address::clamp_to_edge);
+        float2 p = pos.xy - float2(s.x * .5, 0);
         float extent = length(float2(s.x * .5, s.y));
         float t = s.z;
         float d = length(p) / extent - (1. - pow(max(0., 1. - t / 1.48), 1.45)) * 1.14;
         float fade = 1. - smoothstep(.88, 1.48, t);
         float2 dir = p / max(length(p), 1.);
 
-        // The captured desktop, refracted and split into colour fringes around the front.
+        // The captured desktop as a pressure wave. The surface flexes as the wave launches. Content
+        // bulges outward ahead of the front, is pulled in behind it and springs back, and a wide band
+        // around the front goes soft and doubled, its colour channels split along the wave.
         float4 color = float4(0);
         if (s.w > 0) {
-            float3 base = desktop.sample(smp, uv).rgb;
-            float lens = exp(-580. * d * d);
-            if (lens > .001) {
-                float2 offset = dir * extent / s.xy;
-                float2 q = uv + offset * (.029 * lens * cos(d * 58.));
-                float3 blur = 0;
-                for (int i = -6; i <= 6; i++) {
-                    float2 a = q + offset * lens * .0016 * float(i);
-                    blur += float3(desktop.sample(smp, a + offset * lens * .0045).r, desktop.sample(smp, a).g,
-                                   desktop.sample(smp, a - offset * lens * .0045).b);
+            float energy = smoothstep(0., .1, t) * (1. - .45 * t / 1.48);
+            float flex = 1. + .008 * sin(t * 16.) * exp(-t * 5.5);
+            float k = d / .035;
+            float push = k * exp(.5 - .5 * k * k) + (d < 0. ? .5 * sin(d * 60.) * exp(d / .06) : 0.);
+            float2 q = float2(s.x * .5, 0) + p / flex - dir * push * .02 * extent * energy;
+            float soft = exp(-pow((d + .025) / .07, 2.)) * energy;
+            float3 base;
+            if (soft > .02) {
+                float spread = .012 * extent * soft, split = .0045 * extent * soft;
+                level lod(clamp(log2(max(spread * .5, 1.)), 0., 4.));
+                float2 across = float2(-dir.y, dir.x) * spread * .6;
+                float3 sum = 0;
+                float total = 0;
+                for (int i = -7; i <= 7; i++) {
+                    float o = float(i) / 7.;
+                    // Two lobes double the image; the smaller centre keeps it legible.
+                    float w = exp(-pow((o - .55) / .3, 2.)) + .8 * exp(-pow((o + .55) / .3, 2.)) + .5 * exp(-pow(o / .25, 2.));
+                    float2 a = q + dir * o * spread * 1.6 + across * ((i & 1) ? 1. : -1.);
+                    sum += w * float3(desktop.sample(smp, (a + dir * split) / s.xy, lod).r,
+                                      desktop.sample(smp, a / s.xy, lod).g,
+                                      desktop.sample(smp, (a - dir * split) / s.xy, lod).b);
+                    total += w;
                 }
-                base = mix(base, blur / 13., lens);
+                base = sum / total;
+            } else {
+                base = desktop.sample(smp, q / s.xy, level(0)).rgb;
             }
             color = float4(base, 1);
         }
@@ -345,7 +364,10 @@ final class WaveRenderer {
         float phase = fract(.5 + atan2(dir.x, dir.y) * .35 + t * .4 - d * 2.) * 6.;
         uint i0 = uint(phase) % 6;
         float3 rim = mix(look.rim[i0].rgb, look.rim[(i0 + 1) % 6].rgb, smoothstep(0., 1., fract(phase)));
-        color = over(color, vivid(rim, 1. + .3 * dark), .88 * exp(-pow(d / .013, 2.)));
+        // Thin and partly additive, so the warped desktop shows through it.
+        float edge = exp(-pow(d / .0075, 2.));
+        float cover = mix(.75, .65, dark) * edge;
+        color = float4(vivid(rim, 1. + .3 * dark) * cover * mix(1., 1.1, dark), cover) + color * (1. - cover);
 
         // Fine specks the front pushes outward, dark over light desktops and light over dark ones.
         float2 cell = (pos.xy - dir * 70. * t) / 10.;
