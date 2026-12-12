@@ -12,8 +12,7 @@ struct Dashboard: View {
                     Text("\(snapshot.running) running").bold()
                     Text("·  \(snapshot.servers.reduce(0) { $0 + $1.calls }) calls today").foregroundStyle(.secondary)
                     Spacer()
-                    Button("Free idle RAM") { model.send(["trim": true]) }
-                        .buttonStyle(.bordered).controlSize(.small)
+                    LockButton(lock: model.lock) { model.send(["trim": true]) }
                 }
                 if let ask = snapshot.asks.first {
                     HStack {
@@ -40,8 +39,11 @@ struct Dashboard: View {
                 }
             }.font(.system(size: 12)).padding(.horizontal, 4)
         } else {
-            ContentUnavailableView("Hub offline", systemImage: "bolt.slash",
+            VStack {
+                LockButton(lock: model.lock) {}
+                ContentUnavailableView("Hub offline", systemImage: "bolt.slash",
                                    description: Text("Find the LaunchAgent installer in MCP Hub settings."))
+            }
         }
     }
 

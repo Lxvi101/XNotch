@@ -38,14 +38,26 @@ def normalize(name, entry):
         raise ValueError(f"{name}: expected one command or URL")
     idle = 300 if name in ("disko", "dokploy") or "url" in entry else 0
     args = entry.get("args", [])
-    if args and Path(args[0]).name == "mcp-lazy.mjs":
+    if Path(entry.get("command", "")).name in ("mcp-lazy", "mcp-lazy.mjs") or (
+        args and Path(args[0]).name == "mcp-lazy.mjs"
+    ):
         sep = args.index("--")
         if "--idle" in args[:sep]:
             idle = int(args[args.index("--idle") + 1])
         entry.update(command=args[sep + 1], args=args[sep + 2 :])
+    # Resolve explicitly named environment values at import. launchd does not
+    # inherit the interactive shell that started Claude or Codex.
+    for key in entry.pop("env_vars", []):
+        entry.setdefault("env", {})[key] = os.environ[key]
+    for key, source in entry.pop("env_http_headers", {}).items():
+        entry.setdefault("headers", {})[key] = os.environ[source]
+    if source := entry.pop("bearer_token_env_var", None):
+        entry.setdefault("headers", {})["Authorization"] = (
+            "Bearer " + os.environ[source]
+        )
     return entry, dict(
         enabled=enabled,
-        shared=name in ("disko", "dokploy") or "url" in entry,
+        shared=name != "slay" and (name in ("disko", "dokploy") or "url" in entry),
         always=name == "slay",
         idle=0 if name == "slay" else idle,
     )
@@ -63,6 +75,7 @@ def migrate(home, root, vault):
     b = tomlkit.parse(originals[codex].decode())
     servers = {}
     launches = {}
+    definitions = {}
 
     def add(entries, project=None):
         for name, entry in entries.items():
@@ -74,13 +87,14 @@ def migrate(home, root, vault):
                 raise ValueError(f"Unsupported or reserved name {name}")
             launch, options = normalize(name, entry)
             if name in servers:
-                if launches[name] != launch or servers[name] != options:
+                if launches[name] != launch or definitions[name] != options:
                     raise ValueError(
                         f"Conflicting definitions for {name}. Rename one before importing."
                     )
                 continue
             # A global endpoint must not silently run project-specific commands everywhere.
-            if project:
+            definitions[name] = options.copy()
+            if project is not None:
                 options.update(enabled=False, project=project)
             launches[name] = launch
             servers[name] = options

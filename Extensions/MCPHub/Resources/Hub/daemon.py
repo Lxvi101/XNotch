@@ -106,7 +106,8 @@ def application(hub, token, admin):
             elif "server" in data:
                 await hub.policy(data["server"], data.get("tool", ""), data["action"])
             elif data.get("trim"):
-                await hub.reap(True)
+                stopped = await hub.reap(True, shared_only=True)
+                return web.json_response({**hub.status(), "trimmed": stopped})
             return web.json_response(hub.status())
         sid = request.headers.get("Mcp-Session-Id")
         client = hub.clients.get(sid)

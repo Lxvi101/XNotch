@@ -181,8 +181,11 @@ class Hub:
             self.servers[key[0]]["always"] or p.busy or p.pending or not p.ready.done()
         )
 
-    async def reap(self, pressure=False):
+    async def reap(self, pressure=False, shared_only=False):
+        stopped = []
         for key, p in list(self.peers.items()):
+            if shared_only and key[1] is not None:
+                continue
             seconds = self.servers[key[0]]["idle"]
             if self.peers.get(key) is p and (
                 p.dead
@@ -191,11 +194,18 @@ class Hub:
                     and (pressure or seconds and time.monotonic() - p.last >= seconds)
                 )
             ):
+                stopped.append(key[0])
                 await self.stop(key)
         for name, opts in self.servers.items():
+            if opts["always"] and enabled(opts):
+                for client in list(self.clients.values()):
+                    if (name, client.id) not in self.peers:
+                        await self.warm(name, client)
             for tool, policy in [("", opts), *opts.get("tools", {}).items()]:
                 if policy.get("until") and policy["until"] <= time.time():
                     await self.policy(name, tool, "ask" if policy.get("ask") else "on")
+
+        return stopped
 
     async def warm(self, name, client):
         opts = self.servers[name]
@@ -324,11 +334,21 @@ class Hub:
             policy = opts.get("tools", {}).get(tool, {}) if call else {}
             if not enabled(opts) or not enabled(policy):
                 raise PermissionError()
-            if policy.get("ask"):
+            approved = policy.get("ask", False)
+            if approved:
                 await self.confirm(name, tool, client)
+                if not enabled(opts):
+                    raise PermissionError()
             peer = await self.acquire(name, client)
             try:
-                if not enabled(opts) or not enabled(policy):
+                # Policy may have changed during a cold launch or approval.
+                current = opts.get("tools", {}).get(tool, {}) if call else {}
+                if (
+                    not enabled(opts)
+                    or not enabled(current)
+                    or current.get("ask")
+                    and not approved
+                ):
                     raise PermissionError()
                 result = await peer.request(method, params)
                 ok = not result.get("isError", False)

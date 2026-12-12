@@ -26,6 +26,7 @@ struct Snapshot: Decodable, Equatable {
     let servers: [Server]
     let asks: [Ask]
     let activity: Int
+    var trimmed: [String]? = nil
     var running: Int { servers.filter { $0.state == "running" }.count }
 }
 
@@ -53,10 +54,12 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
     private var host: ExtensionHost?
     private var polling: Task<Void, Never>?
     private let control = Control()
+    let lock = LockIn()
     private var sequence = 0
 
     func activate(host: ExtensionHost) throws {
         self.host = host
+        lock.configure(host.storage.defaults)
         polling = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh(Data("{}".utf8))
@@ -66,6 +69,7 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
     }
 
     func deactivate() {
+        lock.deactivate()
         polling?.cancel()
         polling = nil
         host = nil
@@ -80,6 +84,7 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
         sequence += 1
         let current = sequence
         let next = try? await control.request(data)
+        if let trimmed = next?.trimmed { lock.report(trimmed) }
         guard sequence == current, !Task.isCancelled, next != snapshot else { return }
         let previous = snapshot
         snapshot = next
@@ -107,6 +112,7 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
 
     func makeSettingsPane() -> AnyView {
         AnyView(Form {
+            LockSettings(lock: lock)
             Section("Local MCP Hub") {
                 Text("Install the LaunchAgent once, then import your client settings. The hub keeps running when XNotch quits.")
                 Button("Reveal installer") {

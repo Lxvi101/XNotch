@@ -56,7 +56,20 @@ class Peer:
                 self.headers["Authorization"] = "Bearer " + os.environ[token]
             self.http = aiohttp.ClientSession(read_bufsize=LIMIT)
         else:
-            env = {**os.environ, **cfg.get("env", {})}
+            env = {
+                key: os.environ[key]
+                for key in (
+                    "HOME",
+                    "PATH",
+                    "USER",
+                    "LOGNAME",
+                    "SHELL",
+                    "LANG",
+                    "TMPDIR",
+                )
+                if key in os.environ
+            }
+            env.update(cfg.get("env", {}))
             self.child = await asyncio.create_subprocess_exec(
                 cfg["command"],
                 *cfg.get("args", []),
