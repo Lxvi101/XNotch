@@ -16,6 +16,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle")
             ],
             path: "XNotch"
-        )
+        ),
+        .testTarget(name: "XNotchTests", dependencies: ["XNotch"])
     ]
 )

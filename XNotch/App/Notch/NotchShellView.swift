@@ -20,7 +20,7 @@ struct NotchShellView: View {
     var body: some View {
         let destinations = model.destinationInfos
         shell(destinations: destinations)
-            .frame(width: NotchMetrics.canvasSize.width, height: NotchMetrics.canvasSize.height, alignment: .top)
+            .frame(width: model.canvasSize.width, height: model.canvasSize.height, alignment: .top)
             .opacity(model.isPresentingOnboarding ? 0 : 1)
             .environment(\.isNotchSurfaceVisible, model.isOnScreen)
             .coordinateSpace(name: Self.canvasSpace)
@@ -81,7 +81,7 @@ struct NotchShellView: View {
                 .reveal(model.mediaOpenReveal, unmountsWhenHidden: true)
                 .allowsHitTesting(model.surface == .open && model.page == .media)
             ForEach(model.extensionPages) { ext in
-                ExtensionPageContainer(ext: ext, notchSize: model.notchSize,
+                ExtensionPageContainer(ext: ext, notchSize: model.notchSize, pageLimit: model.pageLimit,
                                        isActive: model.surface == .open && model.page == ext.page,
                                        pointer: extensions.pointer)
                     .reveal(model.extensionReveal[ext.page.id] ?? 0, unmountsWhenHidden: true)
@@ -114,17 +114,24 @@ struct NotchShellView: View {
 private struct ExtensionPageContainer: View {
     let ext: ExtensionPage
     let notchSize: CGSize
+    let pageLimit: CGFloat
     let isActive: Bool
     let pointer: NotchPointer
 
     var body: some View {
         let size = CGSize(width: NotchPageContext.contentWidth, height: ext.descriptor.contentHeight)
-        let geometry = NotchMetrics.extensionPage(contentHeight: size.height, notch: notchSize)
+        let height = min(pageLimit, size.height)
+        let geometry = NotchMetrics.extensionPage(contentHeight: height, notch: notchSize)
         VStack(spacing: 0) {
             Color.clear.frame(height: notchSize.height)
-            ext.provider.makePageView(for: ext.descriptor, context: NotchPageContext(size: size, isActive: isActive))
+            let page = ext.provider.makePageView(for: ext.descriptor, context: NotchPageContext(size: size, isActive: isActive))
                 .frame(width: size.width, height: size.height)
                 .clipped()
+            if size.height > height {
+                ScrollView { page }.frame(width: size.width, height: height)
+            } else {
+                page
+            }
         }
         .padding(.bottom, NotchMetrics.pageBottomPadding)
         .frame(width: geometry.outerWidth, height: geometry.height, alignment: .top)

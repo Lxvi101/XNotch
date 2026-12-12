@@ -111,9 +111,26 @@ enum NotchMetrics {
     static let headphonesToastDuration: TimeInterval = 4
     static let alertDuration: TimeInterval = 5
 
-    /// Transparent canvas the shell draws into: room for the largest surface,
-    /// its flares, deformation and shadow.
-    static let canvasSize = CGSize(width: 640, height: 260)
+    /// Available height runs from the top of the display to the Dock or screen edge.
+    static func pageLimit(notch: CGSize, availableHeight: CGFloat) -> CGFloat {
+        max(0, availableHeight - notch.height - pageBottomPadding - 48)
+    }
+
+    /// Keep a stable canvas across page switches. The largest grid can sit below
+    /// any resting surface, including a two-line notification.
+    static func canvasSize(notch: CGSize, tallestPage: CGFloat) -> CGSize {
+        let resting = [closed(notch), wings(notch), headphonesWings(notch), alertWings(notch),
+                       mediaWings(notch), eyes(notch), message(notch, twoLines: true)]
+        let grids = resting.flatMap { surface in
+            [false, true].map { DestinationGrid(count: .max, resting: surface, iconOnly: $0).geometry }
+        }
+        let surfaces = grids + [shelf, media(notch), DropZoneLayout.geometry(faces: DropZoneLayout.maxFaces),
+                                extensionPage(contentHeight: tallestPage, notch: notch)]
+        // Allow for pointer pull, spring overshoot and the shadow below the shell.
+        let width = surfaces.map(\.outerWidth).max() ?? 0
+        let height = surfaces.map(\.height).max() ?? 0
+        return CGSize(width: max(640, ceil(width / 2) * 2 + 160), height: ceil(height * 1.04) + 56)
+    }
 
     /// The camera notch on `screen`, or on a display without one, the notch
     /// XNotch draws there.
@@ -162,8 +179,13 @@ enum NotchMetrics {
     static func message(_ notch: CGSize, text: String) -> NotchShellGeometry {
         let width = max(messageWidth, notch.width + 2 * alertWingWidth)
         let fits = (text as NSString).size(withAttributes: [.font: messageTextFont]).width <= messageTextWidth(width)
-        return NotchShellGeometry(width: width, height: notch.height + (fits ? 46 : 62),
-                                  topCornerRadius: 14, bottomRadius: 30)
+        return message(notch, twoLines: !fits)
+    }
+
+    private static func message(_ notch: CGSize, twoLines: Bool) -> NotchShellGeometry {
+        NotchShellGeometry(width: max(messageWidth, notch.width + 2 * alertWingWidth),
+                           height: notch.height + (twoLines ? 62 : 46),
+                           topCornerRadius: 14, bottomRadius: 30)
     }
 
     /// From the edge of the body: the gap, then the picture, then the words.

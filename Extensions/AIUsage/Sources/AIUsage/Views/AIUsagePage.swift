@@ -5,7 +5,6 @@ import XNotchKit
 /// provider's details, in place; its back button shrinks it again.
 struct AIUsagePage: View {
     static let gap: CGFloat = 8
-    /// The notch's canvas is 260 pt tall, notch and bottom padding included: stay inside it.
     static let maxHeight: CGFloat = 208
 
     @ObservedObject var store: AIUsageStore

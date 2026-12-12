@@ -45,13 +45,13 @@ struct MediaSharedElements: View, Animatable {
                          visible: visible, glyph: glyph)
             }
         }
-        .frame(width: NotchMetrics.canvasSize.width, height: NotchMetrics.canvasSize.height, alignment: .topLeading)
+        .frame(width: MediaLayout.openWidth, height: MediaLayout.openHeight(notchSize), alignment: .topLeading)
     }
 
     @ViewBuilder
     private func elements(art: CGRect, radius: CGFloat, visualizer: CGPoint, closedVisualizer: CGPoint,
                           visible: CGFloat, glyph: CGFloat) -> some View {
-        let mid = NotchMetrics.canvasSize.width / 2
+        let mid = MediaLayout.openWidth / 2
         ArtworkView(image: artwork, cornerRadius: radius)
                 .frame(width: art.width, height: art.height)
                 .background {
