@@ -44,10 +44,7 @@ final class NotchViewModel: ObservableObject {
     /// 0 = shared media elements sit in the wings, 1 = in the open layout.
     @Published private(set) var mediaPlacement: CGFloat = 0
     @Published private(set) var mediaHover: CGFloat = 0
-    /// Destination pills: `pillsReveal` drops them out from under the closed
-    /// notch, `pillsTravel` carries them up into the open header's switcher.
     @Published private(set) var pillsReveal: CGFloat = 0
-    @Published private(set) var pillsTravel: CGFloat = 0
     @Published private(set) var highlightedPill: OpenPage?
     /// Reveal progress per extension page, keyed by `OpenPage.id`.
     @Published private(set) var extensionReveal: [String: CGFloat] = [:]
@@ -116,6 +113,14 @@ final class NotchViewModel: ObservableObject {
         headphones = services.headphones
         geometry = NotchMetrics.closed(notchSize)
         if services.isStarted { extensionPages = Self.pages(of: extensions) }
+        // A paused track can add a destination without changing the wings.
+        media.$track.map { $0 != nil }.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, pillsActive else { return }
+                render(Motion.reduceMotion ? nil : Self.pillsSpring)
+            }
+            .store(in: &cancellables)
         media.$track
             .sink { [weak self] track in self?.mediaChanged(track) }
             .store(in: &cancellables)
@@ -194,9 +199,13 @@ final class NotchViewModel: ObservableObject {
         return NotchMetrics.closed(notchSize)
     }
 
+    var destinationGrid: DestinationGrid {
+        DestinationGrid(count: destinationInfos.count, resting: restingGeometry, iconOnly: pillsIconOnly)
+    }
+
     var targetGeometry: NotchShellGeometry {
         switch surface {
-        case .closed: return restingGeometry
+        case .closed: return pillsWanted ? destinationGrid.geometry : restingGeometry
         case .dropZone: return DropZoneLayout.geometry(faces: dropFaces.count)
         case .open:
             if page == .media { return NotchMetrics.media(notchSize) }
@@ -294,7 +303,6 @@ final class NotchViewModel: ObservableObject {
             if mediaOpenReveal > 0 || mediaWingsReveal > 0 { mediaPlacement = placement }
             mediaHover = showsMediaWings && isPointerInside ? 1 : 0
             pillsReveal = surface == .closed && pillsWanted ? 1 : 0
-            pillsTravel = surface == .open ? 1 : 0
         }
     }
 
@@ -347,7 +355,7 @@ final class NotchViewModel: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self, isPointerInside, surface == .closed else { return }
             pillsWanted = true
-            withAnimation(Self.pillsSpring) { self.pillsReveal = 1 }
+            render(Motion.reduceMotion ? nil : Self.pillsSpring)
             onPointerSyncNeeded?()
         }
         pillsWork = work
@@ -360,7 +368,7 @@ final class NotchViewModel: ObservableObject {
         guard surface == .closed, preferences.showsDestinationPills else { return }
         pillsWork?.cancel()
         pillsWanted = true
-        withAnimation(Self.pillsSpring) { pillsReveal = 1 }
+        render(Motion.reduceMotion ? nil : Self.pillsSpring)
         let work = DispatchWorkItem { [weak self] in
             guard let self, !isPointerInside else { return }
             hidePills()
@@ -375,7 +383,7 @@ final class NotchViewModel: ObservableObject {
         guard pillsWanted else { return }
         pillsWanted = false
         highlightedPill = nil
-        withAnimation(Motion.close) { pillsReveal = 0 }
+        render(Motion.reduceMotion ? nil : Motion.close)
     }
 
     /// `pill` is the pill under the pointer; on the notch body the default
@@ -677,6 +685,16 @@ final class NotchViewModel: ObservableObject {
            event.charactersIgnoringModifiers == "," {
             openSettings()
             return true
+        }
+        // Control-Tab cycles through the full order, including overflow.
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if event.keyCode == 48, modifiers == .control || modifiers == [.control, .shift] {
+            let pages = destinations
+            if pages.count > 1, let index = pages.firstIndex(of: page) {
+                let step = modifiers.contains(.shift) ? -1 : 1
+                selectPage(pages[(index + step + pages.count) % pages.count])
+                return true
+            }
         }
         if event.keyCode == 53 { // Escape
             if page == .shelf && !shelf.selection.isEmpty {

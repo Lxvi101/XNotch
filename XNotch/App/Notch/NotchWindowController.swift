@@ -148,8 +148,8 @@ final class NotchWindowController {
             // Generous below the notch so the hover can be reached without precision.
             let resting = rect(for: model.restingGeometry)
             let body = NSRect(x: resting.minX - 6, y: resting.minY - 8, width: resting.width + 12, height: resting.height + 8)
-            guard model.pillsActive, let row = pillFrames().map(\.1).reduce(nil, { $0?.union($1) ?? $1 }) else { return body }
-            return body.union(row.insetBy(dx: -8, dy: -8))
+            guard model.pillsActive else { return body }
+            return body.union(rect(for: model.targetGeometry).insetBy(dx: -4, dy: -4))
         case .dropZone:
             return rect(for: model.targetGeometry).insetBy(dx: -28, dy: -28)
         case .open:
@@ -157,19 +157,17 @@ final class NotchWindowController {
         }
     }
 
-    /// Screen-space destination pill frames under the closed notch.
-    private func pillFrames() -> [(OpenPage, NSRect)] {
-        let frames = PillLayout.frames(count: model.destinations.count, below: model.restingGeometry.height,
-                                       iconOnly: model.pillsIconOnly)
-        return zip(model.destinations, frames).map { page, frame in
-            (page, NSRect(x: screen.frame.midX + frame.minX, y: screen.frame.maxY - frame.maxY,
-                          width: frame.width, height: frame.height))
-        }
+    private func gridPoint(_ point: NSPoint) -> CGPoint {
+        CGPoint(x: point.x - screen.frame.midX, y: screen.frame.maxY - point.y)
     }
 
     private func pill(at point: NSPoint) -> OpenPage? {
         guard model.pillsActive else { return nil }
-        return pillFrames().first { $0.1.insetBy(dx: -3, dy: -4).contains(point) }?.0
+        let grid = model.destinationGrid
+        let local = gridPoint(point)
+        guard grid.moreFrame?.contains(local) != true,
+              let index = grid.frames.firstIndex(where: { $0.contains(local) }) else { return nil }
+        return model.destinations[index]
     }
 
     /// The closed media wings' right wing, where the play/pause glyph sits.
@@ -275,6 +273,19 @@ final class NotchWindowController {
         case .leftMouseDown:
             if inside {
                 model.pointerEntered()
+                if model.pillsActive, model.destinationGrid.moreFrame?.contains(gridPoint(point)) == true,
+                   let content = window.contentView {
+                    let entries = model.destinationInfos.suffix(model.destinationGrid.overflow)
+                    let menu = NotchContextMenuView.menu(entries.map { info in
+                        .action(info.menuTitle, symbol: info.symbol) { [weak self] in
+                            self?.model.open(page: info.page)
+                            self?.window.takeKeyboard()
+                        }
+                    })
+                    NSMenu.popUpContextMenu(menu, with: event, for: content)
+                    syncPointer(NSEvent.mouseLocation)
+                    return
+                }
                 model.pressBegan(onPill: pill(at: point) != nil)
                 if model.surface == .open && isLocal { window.takeKeyboard() }
             } else if model.surface == .open && !isLocal {
