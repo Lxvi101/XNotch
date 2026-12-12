@@ -17,10 +17,17 @@ for name in xnotch-mcp xnotch-mcp-shim; do
     for target in "${targets[@]}"; do inputs+=("target/$target/release/$name"); done
     out=../Resources/Hub/$name
     lipo -create "${inputs[@]}" -output "$out"
+    # The daemon reads server secrets from the login Keychain, whose items trust the
+    # signing requirement of the binary that wrote them. An ad-hoc signature changes
+    # with every build, so each update would ask for Keychain access again for every
+    # server. Sign with a Developer ID and a fixed identifier so access survives updates.
     identity=${CODE_SIGN_IDENTITY:--}
+    identifier=dev.levi.XNotch.MCP${${name#xnotch-mcp}:+.shim}
     if [[ "$identity" == "-" ]]; then
-        codesign --force --sign - "$out"
+        echo "warning: ad-hoc signing $name; every rebuild will ask for Keychain access again." >&2
+        echo "         Set CODE_SIGN_IDENTITY to your Developer ID Application identity." >&2
+        codesign --force --identifier "$identifier" --sign - "$out"
     else
-        codesign --force --options runtime --timestamp --sign "$identity" "$out"
+        codesign --force --options runtime --timestamp --identifier "$identifier" --sign "$identity" "$out"
     fi
 done

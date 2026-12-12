@@ -23,11 +23,21 @@ struct Snapshot: Decodable, Equatable {
     struct Ask: Decodable, Equatable {
         let id, server, tool, client: String
     }
+    /// A connected agent session (Claude Code, Codex, ...). `idle` is seconds since its last tool call.
+    struct Agent: Decodable, Equatable {
+        let name: String
+        let idle: Int
+    }
     let servers: [Server]
     let asks: [Ask]
     let activity: Int
+    /// Missing from hubs older than the agent count.
+    var agents: [Agent]? = nil
     var trimmed: [String]? = nil
     var running: Int { servers.filter { $0.state == "running" }.count }
+    var agentCount: Int { agents?.count ?? 0 }
+    /// Agents that called a tool in the last 30 seconds.
+    var busyAgents: Int { agents?.filter { $0.idle < 30 }.count ?? 0 }
 }
 
 private actor Control {
@@ -56,9 +66,15 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
     private let control = Control()
     let lock = LockIn()
     private var sequence = 0
+    /// The live activity currently in the closed notch's wings, to update only on visible changes.
+    private var shownActivity: NotchAlert?
+    @Published var showsAgents = true {
+        didSet { host?.storage.defaults.set(showsAgents, forKey: "agentsActivity"); updateAgentsActivity() }
+    }
 
     func activate(host: ExtensionHost) throws {
         self.host = host
+        showsAgents = host.storage.defaults.object(forKey: "agentsActivity") as? Bool ?? true
         lock.configure(host.storage.defaults)
         lock.setHubLock = { [weak self] active in
             self?.send(["lock": active, "trim": active])
@@ -73,6 +89,8 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
     }
 
     func deactivate() {
+        (host?.notch as? NotchActivityShowing)?.endActivity()
+        shownActivity = nil
         lock.deactivate()
         polling?.cancel()
         polling = nil
@@ -97,12 +115,28 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
             host?.notch.showAlert(NotchAlert(symbol: "hand.raised.fill", tint: "#FFBD62",
                                             title: ask.server, value: "Review", page: "hub"))
         } else if let next, let previous, previous.activity != next.activity {
+            // Tool calls only pulse the dashboard; the agents activity already shows the
+            // notch is busy, and an alert per call flickered the wings constantly.
             pulse.toggle()
-            if host?.notch.isOpen == false {
-                host?.notch.showAlert(NotchAlert(symbol: "waveform", tint: "#72DBBA",
-                                                title: "MCP", value: "\(next.running) live", page: "hub"))
-            }
         }
+        updateAgentsActivity()
+    }
+
+    /// Keeps "Agents · N" in the closed notch's wings while agent sessions are connected.
+    private func updateAgentsActivity() {
+        guard let notch = host?.notch as? NotchActivityShowing else { return }
+        let count = snapshot?.agentCount ?? 0
+        guard showsAgents, count > 0, let snapshot else {
+            if shownActivity != nil { notch.endActivity(); shownActivity = nil }
+            return
+        }
+        let busy = snapshot.busyAgents
+        let activity = NotchAlert(symbol: busy > 0 ? "sparkles" : "sparkle", tint: "#72DBBA",
+                                  title: "Agents", value: busy > 0 ? "\(count) · \(busy) busy" : "\(count)",
+                                  page: "hub")
+        guard activity != shownActivity else { return }
+        notch.showActivity(activity)
+        shownActivity = activity
     }
 
     var pages: [NotchPageDescriptor] {
@@ -116,6 +150,10 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
 
     func makeSettingsPane() -> AnyView {
         AnyView(Form {
+            Section("Notch") {
+                Toggle("Show running agents in the closed notch", isOn: Binding(
+                    get: { self.showsAgents }, set: { self.showsAgents = $0 }))
+            }
             LockSettings(lock: lock)
             Section("Local MCP Hub") {
                 Text("Install the LaunchAgent once, then import your client settings. The hub keeps running when XNotch quits.")
