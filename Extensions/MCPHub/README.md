@@ -113,12 +113,20 @@ and again after 3, 10 and 20 seconds. Other processes affect the result.
   before resuming. Paused apps retain their RAM. No priority changes.
   On a crash, reopen XNotch with the extension enabled to run recovery.
 
+Entering Lock-in plays one sequence of about 2.8 seconds on each display.
+A shockwave leaves the notch with an iridescent rim and a green trail.
+When it reaches the nearest edge, an Aurora glow bursts in along the
+screen edges, holds briefly and dissolves. Then each overlay window
+closes, and its Metal view and SwiftUI timeline stop. Nothing draws while
+Lock-in stays on, so the notch is the only indicator. Ending Lock-in plays
+no effect.
+
 The first animated activation explains the optional Screen Recording
-permission. A single still per display feeds the 1.5-second Metal wave and
-is discarded with the wave view. Without access the effect uses a tinted
-glow and particles. Reduce Motion or the static option skips capture and
-animation. Aurora starts its pastel burst as the wave reaches the first edge,
-shimmers until exit and dissolves over 480 milliseconds.
+permission. A single still per display feeds the wave's refraction and is
+discarded with the window. Without access the wave draws only its glow and
+specks. The still's brightness sets how saturated the colours get; without
+a still, the system appearance does. With Reduce Motion the edge glow only
+fades in and out, without capture or a wave.
 
 ## Roll back
 
@@ -150,17 +158,20 @@ and general bidirectional request forwarding are outside this draft.
 
 ## Visual checks
 
-[Watch the 60 fps fixture sequence](Docs/sequence.mp4). The test grid uses
-the production wave and the pinned Aurora Metal shader, rendered offscreen.
-The palette uses median sRGB samples from the upload pill and success ring
-in the supplied reference. These are synthetic frames, not a desktop recording.
+Fixture sequences at 60 fps over a [dark desktop](Docs/sequence-dark.mp4)
+and a [light desktop](Docs/sequence-light.mp4). They use the production
+wave renderer and the pinned Aurora shader through SwiftUI, rendered
+offscreen over synthetic desktops. They are not screen recordings.
+
+The colours are sRGB samples from Jakub Antalik's distortion-waves video.
+Per hue, each is the median of the pixels between the 95th and 99th chroma
+percentile. The rim colours come from the upload pill (4.0–6.2 s) and the
+green from the card wave (7.9–9.3 s). Partly transparent pastels turn
+white over light desktops and grey over dark ones, so the edge glow gains
+chroma on both, and more over dark desktops.
 
 ![Notch page with an approval request](Docs/dashboard.png)
 
-![Refraction on a test grid](Docs/wave.jpg)
+![The wave over a dark desktop](Docs/wave.jpg)
 
-![The glow arrives as the wave reaches the edges](Docs/intro.jpg)
-
-![Steady shimmer](Docs/aurora.jpg)
-
-![Dissolve on exit](Docs/outro.jpg)
+![Aurora bursting in as the wave reaches the edges](Docs/intro.jpg)
