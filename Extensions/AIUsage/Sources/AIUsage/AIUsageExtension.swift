@@ -20,6 +20,7 @@ final class AIUsageExtension: XNotchExtension {
     /// Asks proxies what they are, without any key.
     private lazy var probeTransport = URLSessionTransport(extraHosts: { [hubs] in hubs.routedHosts })
     private var proxyCheck: Task<Void, Never>?
+    private var reminders: ReminderController?
     private var coordinator: UsageCoordinator?
     private var network: NetworkWatcher?
     private var host: ExtensionHost?
@@ -46,12 +47,17 @@ final class AIUsageExtension: XNotchExtension {
             ClaudeUsageProvider(transport: transport, keychainAllowed: { mirror.value.claudeKeychainAccess }, hubs: hubs),
             CursorUsageProvider(transport: transport, secrets: keychain, preference: { mirror.value.cursorSource }),
             CodexUsageProvider(transport: transport, codexHome: codexHome, hubs: hubs),
-            AntigravityUsageProvider(transport: transport, hubs: hubs),
+            AntigravityUsageProvider(source: { mirror.value.antigravitySource }),
         ], log: host.log)
         self.coordinator = coordinator
 
         store.onSettingsChange = { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
-        store.onChange = { [weak self] in self?.pageMayHaveChanged() }
+        reminders = ReminderController(store: store, host: host)
+        store.onChange = { [weak self] in
+            self?.reminders?.update()
+            self?.pageMayHaveChanged()
+        }
+        reminders?.update()
         coordinator.start()
         let network = NetworkWatcher()
         network.start { [weak self] online, cameBack in
@@ -73,6 +79,8 @@ final class AIUsageExtension: XNotchExtension {
         network?.stop()
         network = nil
         transport = nil
+        reminders?.stop()
+        reminders = nil
         coordinator?.stop()
         coordinator = nil
         store.onSettingsChange = nil
@@ -88,6 +96,8 @@ final class AIUsageExtension: XNotchExtension {
         checkProxies()
         coordinator?.refresh(id.map { [$0] }, trigger: .manual)
     }
+
+    func acknowledge(_ event: ResetEvent) { reminders?.acknowledge(event) }
 
     func openSettings() {
         host?.notch.openSettings()
@@ -229,18 +239,14 @@ final class AIUsageExtension: XNotchExtension {
         coordinator?.refresh(served, trigger: .manual)
         host?.feedback.tick()
 
-        if (inventory[.antigravity] ?? 0) > 0, !store.settings.isEnabled(.antigravity) {
-            store.settings.enabled.insert(.antigravity)
-        }
-        coordinator?.refresh([.antigravity], trigger: .manual)
         store.setHubInventory(inventory)
-        let found = [AIProviderID.codex, .claude, .antigravity].compactMap { id -> String? in
+        let found = [AIProviderID.codex, .claude].compactMap { id -> String? in
             guard let count = inventory[id], count > 0 else { return nil }
             return "\(count) \(id == .claude ? "Claude" : id.displayName) login\(count == 1 ? "" : "s")"
         }
         var summary = found.isEmpty ? "Connected, but the hub has no logins yet."
             : "Connected. Found \(found.joined(separator: " and "))."
-        if served.isEmpty, found.isEmpty == false, (inventory[.antigravity] ?? 0) == 0 {
+        if served.isEmpty, found.isEmpty == false {
             summary += " Neither Claude Code nor Codex sends its requests to this hub, though."
         }
         return .success(summary)
@@ -249,11 +255,8 @@ final class AIUsageExtension: XNotchExtension {
     func disconnectHub() {
         hubs.forget()
         checkProxies()
-        coordinator?.refresh([.claude, .codex, .antigravity], trigger: .manual)
+        coordinator?.refresh([.claude, .codex], trigger: .manual)
     }
-
-    /// The hub XNotch reads, whatever the tools point at. Antigravity's logins can only live there.
-    var connectedHubHost: String? { hubs.connectedHub()?.host }
 
     /// Where a hub could be found to connect: the address Claude Code or Codex already uses.
     var suggestedHubAddress: String? {
@@ -304,6 +307,11 @@ final class AIUsageExtension: XNotchExtension {
         }
         if old.showsExtras != new.showsExtras { coordinator?.refresh(trigger: .settingsChanged) }
         if old.claudeKeychainAccess != new.claudeKeychainAccess { coordinator?.refresh([.claude], trigger: .settingsChanged) }
+        if old.antigravitySource != new.antigravitySource {
+            coordinator?.cancel(.antigravity)
+            store.clear(.antigravity)
+            coordinator?.refresh([.antigravity], trigger: .settingsChanged)
+        }
         if old.cursorSource != new.cursorSource { coordinator?.refresh([.cursor], trigger: .settingsChanged) }
     }
 
@@ -353,5 +361,12 @@ extension AIUsageExtension: PermissionRequesting {
         for task in coordinator.refresh([.claude], trigger: .keychainGrant) { await task.value }
         // "Allow" lets this one read through; only "Always Allow" lets later refreshes read without asking.
         return !claudeLocator.needsKeychainAccess(consented: true)
+    }
+}
+
+extension AIUsageExtension: NotchAlertResponding {
+    func didOpen(_ alert: NotchAlert) {
+        store.selected = nil
+        store.showingResets = true
     }
 }

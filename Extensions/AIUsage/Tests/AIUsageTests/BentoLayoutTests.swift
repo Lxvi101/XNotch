@@ -129,62 +129,16 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(snapshot.coreWindows.first?.percentUsed ?? 0, 60, accuracy: 0.0001)
         XCTAssertEqual(snapshot.coreWindows.first?.shortLabel, "Gemini")
         XCTAssertEqual(snapshot.extraWindows.map(\.label), ["Gemini Models · Weekly"])
-        XCTAssertEqual(snapshot.source, .cliProxyHub)
+        XCTAssertEqual(snapshot.source, .agy)
     }
 
-    func testReadsTheProjectAndPlan() {
-        XCTAssertEqual(AntigravityUsageProvider.project(in: ["cloudaicompanionProject": "proj-1"]), "proj-1")
-        XCTAssertEqual(AntigravityUsageProvider.project(in: ["cloudaicompanionProject": ["id": "proj-2"]]), "proj-2")
-        XCTAssertEqual(AntigravityUsageProvider.tierName(in: ["currentTier": ["id": "free-tier"],
-                                                              "paidTier": ["id": "g1-ultra-tier"]]), "Ultra")
-    }
-
-    func testReadsEveryAntigravityLoginOnTheHub() async throws {
-        let root = temporaryDirectory()
-        let keys = root.appendingPathComponent(".config/cliproxyapi/hub-keys.json")
-        try FileManager.default.createDirectory(at: keys.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(#"{"url": "https://hub.synthetic.ts.net:8317", "management_key": "mgmt-synthetic"}"#.utf8).write(to: keys)
-        let hubs = CLIProxyHubLocator(environment: [:], home: root, codexHome: CodexHome(environment: [:], home: root))
-        let summary = summary
-        let transport = MockTransport { request in
-            let path = request.url?.path ?? ""
-            if path.hasSuffix("auth-files") {
-                return MockTransport.json(200, """
-                {"files": [
-                  {"provider": "antigravity", "id": "ag-a.json", "auth_index": "a", "project_id": "p-a", "email": "a@synthetic"},
-                  {"provider": "antigravity", "id": "ag-b.json", "auth_index": "b", "project_id": "p-b"},
-                  {"provider": "claude", "id": "c.json", "auth_index": "c"}
-                ]}
-                """)
-            }
-            let call = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any] ?? [:]
-            let url = call["url"] as? String ?? ""
-            if url.hasSuffix("loadCodeAssist") {
-                return MockTransport.json(200, #"{"status_code": 200, "body": {"paidTier": {"id": "g1-pro-tier"}}}"#)
-            }
-            XCTAssertEqual((call["header"] as? [String: String])?["Authorization"], "Bearer $TOKEN$")
-            let body = String(data: try JSONSerialization.data(withJSONObject: ["status_code": 200, "body": summary]), encoding: .utf8)!
-            return MockTransport.json(200, body)
-        }
-        let provider = AntigravityUsageProvider(transport: transport, hubs: hubs)
-        let snapshot = try await provider.fetch(FetchContext())
-        XCTAssertEqual(snapshot.planLabel, "2× Pro")
-        XCTAssertEqual(snapshot.coreWindows.map(\.shortLabel), ["Account 1", "Account 2"])
-        // The first summary host already had Gemini: one quota call per login.
-        let quotaCalls = transport.requests.filter { String(data: $0.httpBody ?? Data(), encoding: .utf8)?.contains("QuotaSummary") == true }
-        XCTAssertEqual(quotaCalls.count, 2)
-    }
-
-    func testNoHubMeansNotConnected() async {
-        let root = temporaryDirectory()
-        let hubs = CLIProxyHubLocator(environment: [:], home: root, codexHome: CodexHome(environment: [:], home: root))
-        let provider = AntigravityUsageProvider(transport: MockTransport { _ in throw URLError(.badURL) }, hubs: hubs)
-        do {
-            _ = try await provider.fetch(FetchContext())
-            XCTFail("Expected a failure")
-        } catch {
-            assertFailure(error, .notConnected)
-        }
+    @MainActor func testOfficialUsageEnvelope() async {
+        let data = Data(#"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0.65,"window":"weekly","reset_time":"2026-12-15T10:14:32Z"}]}]}}}"#.utf8)
+        let groups = AntigravityUsageProvider.parseGroups(data)
+        XCTAssertEqual(groups.first?.label, "Gemini Models")
+        XCTAssertEqual(groups.first?.buckets.first?.id, "gemini-weekly")
+        XCTAssertNotNil(groups.first?.buckets.first?.resetsAt)
+        XCTAssertNil(HubAccountLogin.startPath(for: .antigravity))
     }
 }
 

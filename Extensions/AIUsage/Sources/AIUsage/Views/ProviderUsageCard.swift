@@ -88,13 +88,13 @@ struct TileFace: View {
         switch size {
         case .small:
             if let window = lanes(snapshot, 1).first {
-                CompactGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                CompactGlance(window: window, pace: showsTodayPace && window.isCore ? TodayPace(window: window, now: now) : nil,
                               showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
             }
         case .wide:
             HStack(alignment: .bottom, spacing: 12) {
                 ForEach(lanes(snapshot, 2)) { window in
-                    CompactGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                    CompactGlance(window: window, pace: showsTodayPace && window.isCore ? TodayPace(window: window, now: now) : nil,
                                   showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
                 }
             }
@@ -105,7 +105,7 @@ struct TileFace: View {
                     TodayGlance(pace: pace, showsResetTime: hovered, now: now)
                 }
                 ForEach(windows) { window in
-                    WindowGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                    WindowGlance(window: window, pace: showsTodayPace && window.isCore ? TodayPace(window: window, now: now) : nil,
                                  showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
                 }
             }
@@ -116,7 +116,7 @@ struct TileFace: View {
                     TodayGlance(pace: pace, showsResetTime: hovered, now: now)
                 }
                 ForEach(windows) { window in
-                    WindowGlance(window: window, pace: pace?.windowID == window.id ? pace : nil,
+                    WindowGlance(window: window, pace: showsTodayPace && window.isCore ? TodayPace(window: window, now: now) : nil,
                                  showsRemaining: showsRemaining, showsResetTime: hovered, now: now)
                 }
             }
@@ -206,6 +206,7 @@ private struct GlanceLane: View {
     let color: Color
     let resetsAt: Date?
     var detail: String?
+    var paceNote: String?
     let showsResetTime: Bool
     let now: Date
 
@@ -236,6 +237,10 @@ private struct GlanceLane: View {
                 } else if let detail {
                     Text(detail)
                 }
+                if let paceNote, !showsResetTime {
+                    Spacer(minLength: 2)
+                    Text(paceNote).minimumScaleFactor(0.75).foregroundStyle(KitStyle.secondaryText)
+                }
             }
             .font(.system(size: 10, weight: .medium).monospacedDigit())
             .foregroundStyle(KitStyle.tertiaryText)
@@ -258,7 +263,10 @@ private struct WindowGlance: View {
         let label = window.shortLabel ?? window.label
         GlanceLane(percent: shown, label: showsRemaining ? "\(label) left" : label, fraction: shown.map { $0 / 100 },
                    marker: pace?.marker(showsRemaining: showsRemaining), color: Palette.fill(usedPercent: window.displayUsed),
-                   resetsAt: window.resetsAt, detail: window.detail, showsResetTime: showsResetTime, now: now)
+                   resetsAt: window.resetsAt, detail: window.detail,
+                   paceNote: window.shortLabel == nil ? nil : pace.map {
+                       $0.over > 0 ? "\(UsageFormat.percent($0.over)) over" : "\(UsageFormat.percent($0.left)) left today"
+                   }, showsResetTime: showsResetTime, now: now)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(window.label)
             .accessibilityValue([WindowAccessibility.value(window, showsRemaining: showsRemaining, now: now),
@@ -330,10 +338,12 @@ struct ProviderDetails: View {
 
     static func rows(_ snapshot: ProviderUsageSnapshot?, showsTodayPace: Bool = false, now: Date = Date()) -> [Row] {
         guard let snapshot else { return [] }
-        var rows = snapshot.windows.map(Row.window)
-        if showsTodayPace, let pace = snapshot.todayPace(at: now),
-           let index = snapshot.windows.firstIndex(where: { $0.id == pace.windowID }) {
-            rows.insert(.today(pace), at: index)
+        var rows = [Row]()
+        for window in snapshot.windows {
+            if showsTodayPace, window.isCore, let pace = TodayPace(window: window, now: now) {
+                rows.append(.today(pace))
+            }
+            rows.append(.window(window))
         }
         rows += (snapshot.spending?.lines ?? []).map(Row.spend)
         if let credits = snapshot.credits {
@@ -344,9 +354,10 @@ struct ProviderDetails: View {
                     : balance.formatted(.number.precision(.fractionLength(0...2)))
                 rows.append(.value(id: "credits", label: "Credits", value: value, trailing: nil))
             }
-            if let saved = credits.savedResets, saved > 0 {
-                rows.append(.value(id: "saved-resets", label: "Saved resets", value: "\(saved)",
-                                   trailing: credits.savedResetsNextExpiry.map { "until \(UsageFormat.resetTime($0, now: now))" }))
+            for event in ResetEvent.events(snapshot, now: now) where event.kind == .saved {
+                rows.append(.value(id: event.id, label: event.account ?? "Saved reset",
+                                   value: event.account == nil ? "1" : "1 reset",
+                                   trailing: event.date.map(UsageFormat.fullResetTime) ?? "No expiry reported"))
             }
         }
         return rows
@@ -384,11 +395,11 @@ struct ProviderDetails: View {
                     .frame(maxWidth: .infinity, minHeight: Self.messageHeight, maxHeight: Self.messageHeight, alignment: .topLeading)
             }
             let rows = Self.rows(state.snapshot, showsTodayPace: settings.showsTodayPace, now: now)
-            let pace = settings.showsTodayPace ? state.snapshot?.todayPace(at: now) : nil
+
             if !rows.isEmpty {
                 VStack(spacing: Self.rowSpacing) {
                     ForEach(rows) { row in
-                        DetailRow(row: row, pace: pace, showsRemaining: settings.showsRemaining, now: now)
+                        DetailRow(row: row, showsPace: settings.showsTodayPace, showsRemaining: settings.showsRemaining, now: now)
                             .frame(height: Self.rowHeight)
                     }
                 }
@@ -436,7 +447,7 @@ struct ProviderDetails: View {
 
 private struct DetailRow: View {
     let row: ProviderDetails.Row
-    let pace: TodayPace?
+    let showsPace: Bool
     let showsRemaining: Bool
     let now: Date
 
@@ -444,6 +455,7 @@ private struct DetailRow: View {
         HStack(spacing: 8) {
             switch row {
             case let .window(window):
+                let pace = showsPace && window.isCore ? TodayPace(window: window, now: now) : nil
                 label(window.label)
                 let shown = showsRemaining ? window.displayRemaining : window.displayUsed
                 UsageBar(fraction: shown.map { $0 / 100 },

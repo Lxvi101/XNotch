@@ -277,7 +277,8 @@ final class ClaudeUsageProvider: UsageProvider, @unchecked Sendable {
             }
             if let inventory = usage.resetInventory?.available(at: now), !inventory.isEmpty {
                 credits = CreditSummary(savedResets: inventory.count,
-                                        savedResetsNextExpiry: inventory.compactMap { $0 }.min())
+                                        savedResetsNextExpiry: inventory.compactMap { $0 }.min(),
+                                        inventory: inventory.map { ResetCredit(expiry: $0) })
             }
         } else {
             spending = nil

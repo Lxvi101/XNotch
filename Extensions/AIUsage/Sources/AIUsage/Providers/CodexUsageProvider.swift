@@ -224,6 +224,7 @@ final class CodexUsageProvider: UsageProvider, @unchecked Sendable {
             }
             if let inventory {
                 let available = inventory.available(at: now)
+                summary.inventory = available.map { ResetCredit(expiry: $0) }
                 summary.savedResets = available.count
                 summary.savedResetsNextExpiry = available.compactMap(\.self).min()
             } else {

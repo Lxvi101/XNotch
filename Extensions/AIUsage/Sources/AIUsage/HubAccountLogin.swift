@@ -46,7 +46,7 @@ final class HubAccountLogin: ObservableObject {
     /// The management route that starts each provider's sign-in.
     static func startPath(for provider: AIProviderID) -> String? {
         switch provider {
-        case .antigravity: "antigravity-auth-url"
+        case .antigravity: nil
         case .claude: "anthropic-auth-url"
         case .codex: "codex-auth-url"
         case .cursor: nil

@@ -39,7 +39,7 @@ enum AIProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .claude: "Sign in with Claude Code: run `claude` in Terminal and choose your Claude subscription."
         case .cursor: "Sign in to the Cursor app, or sign in from Settings → Extensions → AI Usage."
         case .codex: "Sign in with the Codex CLI: run `codex login` and choose ChatGPT."
-        case .antigravity: "Add your Google account to your CLIProxyAPI hub from Settings → Extensions → AI Usage."
+        case .antigravity: "Sign in using the official Antigravity CLI or choose T3 Code profiles."
         }
     }
 
@@ -70,6 +70,8 @@ struct QuotaWindow: Codable, Identifiable, Equatable, Sendable {
     var isCore: Bool = true
     /// A shorter label for the narrow tiles, when `label` won't fit.
     var shortLabel: String?
+    var ownerKey: String?
+    var ownerLabel: String?
 
     /// The reported value, clamped for drawing. Nil when unknown or not finite.
     var displayUsed: Double? {
@@ -132,6 +134,13 @@ struct CreditSummary: Codable, Equatable, Sendable {
     /// Saved, redeemable limit resets. Display only; XNotch never redeems them.
     var savedResets: Int?
     var savedResetsNextExpiry: Date?
+    var inventory: [ResetCredit]?
+
+    var availableCredits: [ResetCredit] {
+        inventory ?? (0..<min(500, max(0, savedResets ?? 0))).map {
+            ResetCredit(expiry: $0 == 0 ? savedResetsNextExpiry : nil)
+        }
+    }
 
     var isEmpty: Bool { balance == nil && !isUnlimited && (savedResets ?? 0) == 0 }
 }
@@ -157,7 +166,7 @@ enum CredentialSource: String, Codable, Sendable {
     case cursorDesktop
     case cursorManualCookie
     case codexAuthFile
-    case cliProxyHub
+    case cliProxyHub, agy, t3Profiles
 
     var label: String {
         switch self {
@@ -166,6 +175,8 @@ enum CredentialSource: String, Codable, Sendable {
         case .cursorDesktop: "Cursor app session"
         case .cursorManualCookie: "Saved cursor.com cookie"
         case .codexAuthFile: "Codex auth.json"
+        case .agy: "Antigravity CLI"
+        case .t3Profiles: "T3 Code profiles via agy"
         case .cliProxyHub: "CLIProxyAPI hub"
         }
     }

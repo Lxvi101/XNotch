@@ -169,7 +169,7 @@ final class CLIProxyHubTests: XCTestCase {
             XCTFail("Read limits without a hub or a ChatGPT login")
         } catch {
             assertFailure(error, .notConnected)
-            XCTAssertTrue((error as! ProviderFailure).message.contains("Settings → AI Usage"))
+            XCTAssertTrue((error as! ProviderFailure).message.contains("Settings → Extensions → AI Usage"))
         }
     }
 

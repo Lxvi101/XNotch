@@ -30,6 +30,8 @@ struct AIUsageSettingsPane: View {
                 Toggle("Badge when a limit is 90% used", isOn: $store.settings.badgesNearLimit)
             }
 
+            ReminderPreferences(store: store, settings: $store.settings.reminders)
+
             Section("Refresh") {
                 Picker("Every", selection: $store.settings.refreshMinutes) {
                     ForEach(AIUsageSettings.refreshChoices, id: \.self) { minutes in
@@ -161,7 +163,7 @@ private struct SubscriptionRow: View {
         case .needsKeychainAccess: return "Needs Keychain access"
         case .unauthorized: return "Sign in again"
         case .rateLimited: return "Rate limited, retrying later"
-        case .unavailable: return "Offline"
+        case .unavailable: return provider == .antigravity ? state.message ?? "No reading" : "Offline"
         case .error: return state.message ?? "Error"
         }
     }
@@ -214,14 +216,13 @@ private struct SubscriptionRow: View {
                 return AnyView(instruction("Run `codex login` in Terminal and choose ChatGPT."))
             }
         case .antigravity:
-            guard let host = `extension`.connectedHubHost else {
-                return AnyView(LabeledContent {
-                    Button("Connect Hub…") { connectingTo = HubAddress(text: `extension`.suggestedHubAddress ?? "") }
-                } label: {
-                    caption("Antigravity's limits come from a CLIProxyAPI hub. Connect yours, then sign in with Google.")
-                })
-            }
-            return AnyView(addAccountRow(hint: "Through your hub at \(host)."))
+            return AnyView(VStack(alignment: .leading) {
+                Picker("Usage source", selection: $store.settings.antigravitySource) {
+                    Text("Default CLI account").tag(AntigravitySource.cli)
+                    Text("T3 Code profiles").tag(AntigravitySource.t3)
+                }
+                caption("Uses agy usage --json. Only enabled T3 profiles with usage access are included.")
+            })
         }
         return nil
     }
@@ -296,10 +297,7 @@ private struct HubLoginSheet: View {
     }
 
     private var subtitle: String {
-        switch login.provider {
-        case .antigravity: "Sign in with the Google account you use for Antigravity."
-        default: "Sign in with the account you want your hub to use."
-        }
+        "Sign in with the account you want your hub to use."
     }
 
     @ViewBuilder

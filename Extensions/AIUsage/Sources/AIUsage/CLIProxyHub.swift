@@ -19,8 +19,6 @@ struct CLIProxyHub: Equatable, Sendable {
         /// The hub's auth file name: stable across token refreshes, so it orders and keys the login.
         var id: String
         var email: String?
-        /// The Google Cloud project an Antigravity login draws its quota from.
-        var projectID: String? = nil
     }
 
     /// The hub's logins for one provider (`codex`, `claude`), in a stable order. Cooling-down logins stay
@@ -58,13 +56,13 @@ struct CLIProxyHub: Equatable, Sendable {
         }
         return files.compactMap { file -> (AIProviderID, Account)? in
             let kind = ((file["provider"] as? String).nonEmpty ?? (file["type"] as? String).nonEmpty)?.lowercased()
-            guard let provider = kind.flatMap(AIProviderID.init(rawValue:)), (file["disabled"] as? Bool) != true,
+            guard let provider = kind.flatMap(AIProviderID.init(rawValue:)), provider != .antigravity,
+                  (file["disabled"] as? Bool) != true,
                   (file["status"] as? String)?.lowercased() != "disabled",
                   let index = (file["auth_index"] as? String).nonEmpty else { return nil }
             let id = (file["id"] as? String).nonEmpty ?? (file["name"] as? String).nonEmpty ?? index
             return (provider, Account(authIndex: index, id: id,
-                                      email: (file["email"] as? String).nonEmpty ?? (file["account"] as? String).nonEmpty,
-                                      projectID: (file["project_id"] as? String).nonEmpty))
+                                      email: (file["email"] as? String).nonEmpty ?? (file["account"] as? String).nonEmpty))
         }
         .sorted { $0.1.id < $1.1.id }
     }
@@ -156,6 +154,7 @@ struct CLIProxyHub: Equatable, Sendable {
         var extra: [QuotaWindow] = []
         var accountKeys: [String] = []
         var spendLines: [SpendLine] = []
+        var inventory = [ResetCredit]()
         var savedResets = 0
         var nextExpiry: Date?
         for (offset, result) in readings.enumerated() {
@@ -167,6 +166,8 @@ struct CLIProxyHub: Equatable, Sendable {
                 for window in reading.windows {
                     var copy = window
                     copy.id = "\(provider.rawValue).hub.\(reading.accountKey).\(window.id)"
+                    copy.ownerKey = reading.accountKey
+                    copy.ownerLabel = ordinal
                     copy.label = "\(window.label) · \(ordinal)"
                     copy.isCore = window.id == main?.id
                     copy.shortLabel = copy.isCore ? ordinal : nil
@@ -177,6 +178,9 @@ struct CLIProxyHub: Equatable, Sendable {
                     line.id = "\(reading.accountKey).\(line.id)"
                     line.label = "\(line.label) · \(ordinal)"
                     return line
+                }
+                inventory += (reading.credits?.availableCredits ?? []).map {
+                    ResetCredit(expiry: $0.expiry, ownerKey: reading.accountKey, ownerLabel: ordinal)
                 }
                 savedResets += reading.credits?.savedResets ?? 0
                 if let expiry = reading.credits?.savedResetsNextExpiry { nextExpiry = min(nextExpiry ?? expiry, expiry) }
@@ -194,7 +198,7 @@ struct CLIProxyHub: Equatable, Sendable {
             ? "\(readings.count)× \(plans[0])"
             : (plans.isEmpty ? nil : plans.joined(separator: " + "))
         let accountLabel = snapshots.compactMap(\.accountLabel)
-        let credits = CreditSummary(savedResets: savedResets, savedResetsNextExpiry: nextExpiry)
+        let credits = CreditSummary(savedResets: savedResets, savedResetsNextExpiry: nextExpiry, inventory: inventory)
         return ProviderUsageSnapshot(
             provider: provider,
             accountKey: Hashing.key("\(provider.rawValue)-hub", accountKeys.joined(separator: ",")),
@@ -334,8 +338,7 @@ struct CLIProxyHubLocator: Sendable {
         return saved.hub
     }
 
-    /// The hub XNotch holds a key for, whatever the tools send their requests to. Antigravity has no tool
-    /// on this Mac to follow: its logins only ever live on the hub.
+    /// The hub XNotch holds a key for, whatever the tools send their requests to.
     func connectedHub() -> CLIProxyHub? {
         savedHub()?.hub
     }
