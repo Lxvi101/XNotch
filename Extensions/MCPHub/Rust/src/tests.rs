@@ -5,12 +5,16 @@ use tempfile::TempDir;
 #[derive(Default)]
 struct Memory(Mutex<HashMap<String, V>>);
 impl Vault for Memory {
+    fn delete(&self, k: &str) -> Result<()> {
+        self.0.lock().unwrap().remove(k);
+        Ok(())
+    }
     fn put(&self, k: &str, v: &V) -> Result<()> {
         self.0.lock().unwrap().insert(k.into(), v.clone());
         Ok(())
     }
     fn get(&self, k: &str) -> Result<V> {
-        Ok(self.0.lock().unwrap()[k].clone())
+        self.0.lock().unwrap().get(k).cloned().context("missing")
     }
 }
 fn inputs() -> (TempDir, PathBuf, PathBuf) {
@@ -81,7 +85,7 @@ fn fixture(shared: bool, always: bool) -> V {
 fn hub(data: V, limit: usize) -> (TempDir, Hub) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("servers.json"), data.to_string()).unwrap();
-    let hub = Hub::open(dir.path().to_owned(), &Memory::default(), limit).unwrap();
+    let hub = Hub::open(dir.path().to_owned(), Arc::new(Memory::default()), limit).unwrap();
     (dir, hub)
 }
 fn init() -> V {
@@ -100,7 +104,7 @@ async fn lazy() {
     let (dir, h) = hub(fixture(true, false), 16);
     let _c = connect(&h).await;
     assert_eq!(h.trim(true), ["demo"]);
-    let h = Hub::open(dir.path().to_owned(), &Memory::default(), 16).unwrap();
+    let h = Hub::open(dir.path().to_owned(), Arc::new(Memory::default()), 16).unwrap();
     let c = connect(&h).await;
     for (m, k) in peer::LISTS {
         assert!(h.handle(c.clone(), json!({"id":2,"method":m})).await["result"][k].is_array());
@@ -201,7 +205,7 @@ async fn changed_catalog_and_expiry() -> Result<()> {
     let mut data: V = serde_json::from_slice(&fs::read(&path)?)?;
     data["lists"]["tools"] = json!([]);
     save(&path, &serde_json::to_vec(&data)?)?;
-    let restart = || Hub::open(dir.path().to_owned(), &Memory::default(), 16).unwrap();
+    let restart = || Hub::open(dir.path().to_owned(), Arc::new(Memory::default()), 16).unwrap();
     let h = restart();
     let c = connect(&h).await;
     let mut events = c.events.subscribe();
@@ -315,3 +319,4 @@ async fn http_upstream() {
     connect(&h).await;
     assert_eq!(h.status()["servers"][0]["tools"][0]["name"], "echo");
 }
+mod remote;

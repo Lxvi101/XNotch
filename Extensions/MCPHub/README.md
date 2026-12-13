@@ -34,7 +34,7 @@ re-import with the signed binary.
 Installing restarts the daemon. Agent sessions connected through the relay
 lose their MCP connection and need a restart; the relay doesn't reconnect.
 
-## Migrate once
+## Import Claude Code and Codex servers
 
 Close Claude Code and Codex before migrating. Review project-only servers and
 keep the backup files private. Both client configs must already exist.
@@ -47,20 +47,98 @@ root="$HOME/Library/Application Support/XNotch/mcp"
 launchctl kickstart -k "gui/$UID/dev.levi.XNotch.MCP"
 ```
 
+For an existing hub, use `migrate --apply --merge` instead of `migrate --apply`.
+This mode keeps existing hub entries and policies, skips the installed
+`xnotch` shim entry, backs up the registry, and rejects name collisions.
+Use the same restart command after a successful merge. Avoid changing
+policies during migration. Back up the registry before upgrading.
+
 The importer backs up `~/.claude.json` and `~/.codex/config.toml` beside each
 original with a `.before-xnotch-<timestamp>` suffix. **Backups contain the
 original plaintext credentials.** It unwraps mcp-lazy commands, deduplicates
 identical definitions and writes launch settings, including arguments,
 environment and headers, to the login Keychain. It replaces both MCP tables
-with one `xnotch` entry using the native stdio relay. Project-specific entries
-start disabled. Enabling one exposes it to **all** hub clients. This draft
-has no per-project access control. Review the project and command first.
+with one `xnotch` entry using the native stdio relay. If several imported entries share a URL,
+the first global name wins, then the first project name. Compatible options
+are combined. A global entry in either client makes the server global.
+Project-only entries get an array of absolute project directories in
+`paths`. Project-only commands start disabled until reviewed. Remote
+servers retain their enable flag.
 
-Existing registries, symlinked files, incompatible same-name definitions,
-unsupported options and transports fail closed. Resolve conflicts in a copy
+Without `--merge`, an existing registry stops the import. Symlinks,
+incompatible definitions, unknown options and unsupported transports
+also stop the import. Resolve conflicts in a copy
 before trying again. File replacement is atomic per file. A failed second
 write triggers rollback of the first. After a crash, inspect both backups
 before restarting clients. Unused Keychain entries can remain after failure.
+
+## Remote sign-in
+
+The importer reads the two client files above. If a plugin supplies an
+endpoint outside those tables, add an equivalent entry to a client table
+before importing and disable the plugin's separate MCP connection after
+verification. For example, this is a Claude `mcpServers` entry for PostHog.
+
+```json
+{
+  "posthog": {
+    "type": "http",
+    "url": "https://mcp.posthog.com/mcp",
+    "headers": {"x-posthog-mcp-consumer": "plugin"}
+  }
+}
+```
+
+Open **XNotch → MCP** and click **Sign in** on each server. Before its
+first challenge use **… → Sign in**. Approve access in the browser,
+wait for **Signed in to XNotch**, then close the tab. A sign-in alert
+also opens the browser when clicked. Each grant serves all agents.
+A new login discovers tools and sends a list change to connected clients.
+Use **… → Sign out** to remove the grant and request revocation.
+Alternatively run `"$root/xnotch-mcp" login posthog` or
+`"$root/xnotch-mcp" logout posthog`. Login prints and opens the URL
+and waits up to five minutes for a one-time callback.
+
+| Server | Source URL | Action after import |
+| --- | --- | --- |
+| posthog | https://mcp.posthog.com/mcp | Keep the consumer header above and sign in to PostHog. |
+| google-ads-mcp | https://gadsmcp.agenticsonar.com/mcp | Sign in with the Google Ads account. A global Codex entry makes this global. |
+| scalable_capital | https://mcp.scalable.capital/mcp | Sign in to Scalable Capital. |
+| facebook-ads | https://mcp.facebook.com/ads | Sign in to Facebook. Start the agent inside the imported Meta Master project to use the tools. |
+| sentry | https://mcp.sentry.dev/mcp | Leave disabled, or turn on and sign in when needed. |
+| ida-pro | http://localhost:13337/sse | Use `"type":"sse"`. Open IDA with its MCP plugin running. A global entry overrides the Desktop scope. |
+
+The Keychain launch record accepts `url`, optional `type` (`http` or
+`sse`), `headers`, `startup_timeout_sec`, `tool_timeout_sec`, `scopes`,
+`oauth_resource` and `oauth`. OAuth defaults to challenge detection.
+Use `true` to require login, `false` to disable discovery, or an object
+with optional `client_id`, `client_secret`, `callback_port` and `scopes`.
+The importer also accepts Claude's `clientId`, `clientSecret` and
+`callbackPort`. Register `http://127.0.0.1:48721/oauth/callback` for a
+preconfigured client, substituting the configured port if applicable.
+Otherwise the authorization server must support dynamic registration
+and PKCE S256. An advertised challenge scope takes precedence over
+resource metadata scopes, then configured scopes.
+
+Static `http_headers`, `env_http_headers` and `bearer_token_env_var`
+are resolved once during import. The importer refuses `headersHelper`
+because project settings can contain arbitrary shell commands and a
+one-time snapshot can silently expire. Review the helper independently,
+then provide its output through headers or environment variables, or use
+OAuth for rotating credentials. Imported `enabled_tools` sets the default
+allowlist. `disabled_tools` becomes explicit Off policies. Dashboard
+policies override the defaults.
+
+XNotch never reads Claude or Codex OAuth grants. Client secrets and
+rotating tokens use the login Keychain service `dev.levi.XNotch.MCP`.
+The launch record retains any preconfigured credentials on sign-out.
+Refresh runs before expiry and on a 401 with one retry. A revoked grant
+or insufficient scope prompts sign-in. HTTPS is required outside loopback,
+redirects are disabled, and legacy SSE message endpoints must be same-origin.
+HTTP initialization falls back to SSE on 400, 404 or 405. A failed
+connection retries with bounded backoff on demand. If the first discovery
+happened while IDA was closed, toggle the server off and on to rediscover
+its tools, or connect a new agent.
 
 ## Operate
 
@@ -75,8 +153,8 @@ Under `~/Library/Application Support/XNotch/mcp`:
 - `servers.json` maps server names to a Keychain account, enabled flag,
   sharing mode (`shared`), always-on flag (`always`) and idle seconds
   (`idle`, 0 disables timed shutdown). Stop the agent before manual edits.
-  Disko, Dokploy and HTTP endpoints share sessions. Slay stays running per
-  connected client. Other commands get separate sessions. A cold discovery
+  Disko and Dokploy share command sessions. Slay stays running per
+  connected client. Other commands and all remote servers get separate sessions per client. A cold discovery
   starts each enabled server to learn all list pages. Subsequent sessions
   reuse a seven-day cache invalidated by launch settings or file changes.
   Tool names look like `disko__search`. Tool schemas, resource metadata and
@@ -84,14 +162,18 @@ Under `~/Library/Application Support/XNotch/mcp`:
 - `hub.sock` accepts newline-delimited JSON-RPC through `xnotch-mcp-shim`.
   For Streamable HTTP use `http://127.0.0.1:48721/mcp` with the bearer
   value from `client.token`. Keep the returned Mcp-Session-Id for calls,
-  GET event streaming and DELETE. Inactive HTTP sessions without a stream
+  GET event streaming and DELETE. The shim sends the working directory.
+  HTTP clients can set `X-XNotch-Cwd` on initialize. A server with `paths`
+  requires a matching directory or descendant after resolving symlinks.
+  Missing or invalid directories have no access to scoped servers.
+  The directory is self-reported, so use only trusted clients. Inactive HTTP sessions without a stream
   expire after an hour. Browser origins are refused. The local dashboard
   uses a separate `admin.token`. These local tokens are owner-only files.
 - `usage.sqlite` stores calls and audit events without tool arguments or
   result bodies. There is no automatic retention limit yet. `errors.log`
   holds daemon errors. To inspect status use
   `launchctl print "gui/$UID/dev.levi.XNotch.MCP"`.
-- The pool defaults to 16 instances. Set XNOTCH_MAX_INSTANCES in the
+- The process pool defaults to 16 instances. Remote sessions use idle shutdown separately. Set XNOTCH_MAX_INSTANCES in the
   LaunchAgent environment to change it. Capacity eviction and memory
   pressure can discard idle session state. Always-on or busy instances
   are excluded. Server RSS and CPU are direct child samples only.
@@ -169,8 +251,7 @@ swift test
 Tests use temporary configs, an in-memory credential store, a synthetic
 subprocess and a loopback HTTP server. The simulator tests inject a fake
 command runner. No real migration or simulator operation is needed.
-Upstream sampling, roots, elicitation, OAuth flows, legacy SSE endpoints
-and general bidirectional request forwarding are outside this draft.
+Upstream sampling, roots, elicitation and general bidirectional request forwarding are outside this draft.
 
 ## Visual checks
 

@@ -26,17 +26,37 @@ pub struct Client {
     pub params: V,
     pub events: broadcast::Sender<V>,
     pub local: bool,
+    cwd: Option<PathBuf>,
     pub last: Mutex<Instant>,
 }
 impl Client {
+    #[cfg(test)]
     pub fn new(params: V, local: bool) -> Arc<Self> {
+        Self::at(params, local, None)
+    }
+    pub fn at(params: V, local: bool, cwd: Option<&str>) -> Arc<Self> {
         Arc::new(Self {
+            cwd: cwd
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+                .and_then(|p| p.canonicalize().ok()),
             id: id(),
             params,
             events: broadcast::channel(256).0,
             local,
             last: Mutex::new(Instant::now()),
         })
+    }
+    fn allowed(&self, opts: &V) -> bool {
+        enabled(opts)
+            && (opts.get("paths").is_none()
+                || self.cwd.as_ref().is_some_and(|cwd| {
+                    rows(&opts["paths"])
+                        .filter_map(V::as_str)
+                        .map(Path::new)
+                        .filter(|p| p.is_absolute())
+                        .any(|p| p.canonicalize().is_ok_and(|root| cwd.starts_with(root)))
+                }))
     }
     fn name(&self) -> &str {
         self.params["clientInfo"]["name"]
@@ -68,6 +88,8 @@ struct State {
     servers: V,
     launch: HashMap<String, V>,
     catalog: HashMap<String, V>,
+    remotes: HashMap<String, Arc<oauth::Remote>>,
+    failures: HashMap<String, (Instant, u32)>,
     clients: HashMap<String, Arc<Client>>,
     pool: HashMap<Key, Arc<Slot>>,
     limit: usize,
@@ -113,9 +135,9 @@ impl State {
         )?;
         Ok(())
     }
-    fn listing(&self, kind: &str) -> V {
+    fn listing(&self, kind: &str, c: &Client) -> V {
         let mut items = vec![];
-        for (name, opts) in map(&self.servers).filter(|(_, v)| enabled(v)) {
+        for (name, opts) in map(&self.servers).filter(|(_, v)| c.allowed(v)) {
             let Some(data) = self.catalog.get(name) else {
                 continue;
             };
@@ -124,7 +146,7 @@ impl State {
                     let Some(tool) = item["name"].as_str() else {
                         continue;
                     };
-                    if kind == "tools" && !enabled(&opts["tools"][tool]) {
+                    if kind == "tools" && !tool_enabled(opts, tool) {
                         continue;
                     }
                     item["name"] = json!(format!("{name}__{tool}"));
@@ -146,7 +168,7 @@ impl State {
     }
 }
 impl Hub {
-    pub fn open(root: PathBuf, vault: &dyn migrate::Vault, limit: usize) -> Result<Self> {
+    pub fn open(root: PathBuf, vault: Arc<dyn migrate::Vault>, limit: usize) -> Result<Self> {
         let path = root.join("servers.json");
         let servers: V = if path.exists() {
             serde_json::from_slice(&fs::read(path)?)?
@@ -157,6 +179,7 @@ impl Hub {
         db.execute_batch("CREATE TABLE IF NOT EXISTS calls(at REAL,server TEXT,tool TEXT,client TEXT,session TEXT,milliseconds INTEGER,ok INTEGER,bytes INTEGER);
         CREATE INDEX IF NOT EXISTS by_time ON calls(at);
         CREATE TABLE IF NOT EXISTS audit(at REAL,server TEXT,tool TEXT,action TEXT,session TEXT);")?;
+        let mut remotes = HashMap::new();
         let mut launch = HashMap::new();
         let mut errors = std::collections::HashSet::new();
         for (name, cfg) in map(&servers) {
@@ -167,6 +190,22 @@ impl Hub {
             };
             match value {
                 Ok(v) => {
+                    if v["url"].is_string() {
+                        match oauth::Remote::new(
+                            name,
+                            &v,
+                            cfg["keychain"].as_str().unwrap_or(name),
+                            vault.clone(),
+                        ) {
+                            Ok(r) => {
+                                remotes.insert(name.clone(), r);
+                            }
+                            Err(_) => {
+                                errors.insert(name.clone());
+                                continue;
+                            }
+                        }
+                    }
                     launch.insert(name.clone(), v);
                 }
                 Err(_) => {
@@ -178,6 +217,8 @@ impl Hub {
             root,
             servers,
             launch,
+            remotes,
+            failures: HashMap::new(),
             db,
             limit,
             errors,
@@ -211,30 +252,45 @@ impl Hub {
         }
         s.catalog.insert(name.clone(), data);
         s.errors.remove(name);
+        s.failures.remove(name);
         Ok(())
     }
     async fn acquire(&self, name: &str, client: &Client) -> Result<Lease> {
-        let (key, slot, cfg) = {
+        let (key, slot, cfg, remote, delay) = {
             let mut s = self.state();
             ensure!(
-                enabled(&s.servers[name]) && s.clients.contains_key(&client.id),
+                client.allowed(&s.servers[name]) && s.clients.contains_key(&client.id),
                 "disabled"
             );
             let cfg = s.launch.get(name).context("unavailable")?.clone();
             let key = (
                 name.to_owned(),
-                if s.servers[name]["shared"] == true {
+                if s.servers[name]["shared"] == true && !cfg["url"].is_string() {
                     String::new()
                 } else {
                     client.id.clone()
                 },
             );
+            if s.pool.get(&key).is_some_and(|p| p.dead()) && s.remotes.contains_key(name) {
+                s.failures.insert(name.into(), (Instant::now(), 1));
+            }
             s.pool.retain(|_, p| !p.dead());
-            if !s.pool.contains_key(&key) && s.pool.len() >= s.limit {
+            if !cfg["url"].is_string()
+                && !s.pool.contains_key(&key)
+                && s.pool
+                    .keys()
+                    .filter(|(n, _)| !s.remotes.contains_key(n))
+                    .count()
+                    >= s.limit
+            {
                 let target = s
                     .pool
                     .iter()
-                    .filter(|(k, p)| s.servers[&k.0]["always"] != true && Arc::strong_count(p) == 1)
+                    .filter(|(k, p)| {
+                        !s.remotes.contains_key(&k.0)
+                            && s.servers[&k.0]["always"] != true
+                            && Arc::strong_count(p) == 1
+                    })
                     .max_by_key(|(_, p)| p.idle())
                     .map(|(k, _)| k.clone())
                     .context("at capacity")?;
@@ -250,32 +306,71 @@ impl Hub {
                     })
                 })
                 .clone();
-            (key, slot, cfg)
+            let delay = s
+                .failures
+                .get(name)
+                .map(|(last, n)| {
+                    Duration::from_millis(50 << (*n).min(4)).saturating_sub(last.elapsed())
+                })
+                .unwrap_or_default();
+            (key, slot, cfg, s.remotes.get(name).cloned(), delay)
         };
-        let res=slot.ready.get_or_try_init(||async {
-            let (events,mut rx)=mpsc::unbounded_channel();
-            let (peer,init)=Peer::start(&cfg,&client.params,events).await?;
-            let lists=peer.lists(&init).await?;
-            self.catalog(&key,&slot,&init,lists)?;
-            let weak=Arc::downgrade(&slot);let hub=Arc::downgrade(&self.0);let owner=key.clone();
-            tokio::spawn(async move{
-                while let Some(msg)=rx.recv().await{
-                    let (Some(slot),Some(h))=(weak.upgrade(),hub.upgrade()) else{break};
-                    let hub=Hub(h);
-                    let Some((p,init))=slot.ready.get() else{continue};
-                    *slot.last.lock().unwrap()=Instant::now();
-                    if msg.get("id").is_some(){
-                        let _=p.send(json!({"id":msg["id"],"jsonrpc":"2.0","error":{"code":-32601,"message":"Unsupported"}})).await;
-                    }else if msg["method"]=="notifications/tools/list_changed"{
-                        if let Ok(lists)=p.lists(init).await{let _=hub.catalog(&owner,&slot,init,lists);}
-                    }else if let Some(client)=hub.state().clients.get(&owner.1){let _=client.events.send(msg);}
+        let startup = peer::timeout(
+            &cfg,
+            "startup_timeout_sec",
+            if remote.is_some() { 8. } else { 120. },
+        );
+        let res = slot
+            .ready
+            .get_or_try_init(|| async {
+                let (events, mut rx) = mpsc::unbounded_channel();
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
                 }
-            });
-            Ok::<_,anyhow::Error>((peer,init))
-        }).await;
+                let (peer, init, lists) = tokio::time::timeout(startup, async {
+                    let (peer, init) = Peer::start(&cfg, remote, &client.params, events).await?;
+                    let lists = peer.lists(&init).await?;
+                    Ok::<_, anyhow::Error>((peer, init, lists))
+                })
+                .await??;
+                self.catalog(&key, &slot, &init, lists)?;
+                let weak = Arc::downgrade(&slot);
+                let hub = Arc::downgrade(&self.0);
+                let owner = key.clone();
+                tokio::spawn(async move {
+                    while let Some(msg) = rx.recv().await {
+                        let (Some(slot), Some(h)) = (weak.upgrade(), hub.upgrade()) else {
+                            break;
+                        };
+                        let hub = Hub(h);
+                        let Some((p, init)) = slot.ready.get() else {
+                            continue;
+                        };
+                        *slot.last.lock().unwrap() = Instant::now();
+                        if msg.get("id").is_some() {
+                            let error = json!({"code":-32601,"message":"Unsupported"});
+                            let _ = p
+                                .send(json!({"id":msg["id"],"jsonrpc":"2.0","error":error}))
+                                .await;
+                        } else if msg["method"] == "notifications/tools/list_changed" {
+                            if let Ok(lists) = p.lists(init).await {
+                                let _ = hub.catalog(&owner, &slot, init, lists);
+                            }
+                        } else if let Some(client) = hub.state().clients.get(&owner.1) {
+                            let _ = client.events.send(msg);
+                        }
+                    }
+                });
+                Ok::<_, anyhow::Error>((peer, init))
+            })
+            .await;
         if let Err(e) = res {
             let mut s = self.state();
             s.errors.insert(name.to_owned());
+            if s.remotes.contains_key(name) && e.downcast_ref::<RpcError>().is_none() {
+                let failures = s.failures.entry(name.into()).or_insert((Instant::now(), 0));
+                *failures = (Instant::now(), failures.1.saturating_add(1));
+            }
             if s.pool.get(&key).is_some_and(|p| Arc::ptr_eq(p, &slot)) {
                 s.pool.remove(&key);
             }
@@ -286,7 +381,7 @@ impl Hub {
     async fn warm(&self, name: &str, c: &Client) {
         let start = {
             let mut s = self.state();
-            enabled(&s.servers[name]) && (!s.cached(name) || s.servers[name]["always"] == true)
+            c.allowed(&s.servers[name]) && (!s.cached(name) || s.servers[name]["always"] == true)
         };
         if start {
             let _ = self.acquire(name, c).await;
@@ -306,11 +401,31 @@ impl Hub {
             s.clients.insert(c.id.clone(), c.clone());
             map(&s.servers).map(|(n, _)| n.clone()).collect::<Vec<_>>()
         };
-        futures_util::future::join_all(names.iter().map(|n| self.warm(n, &c))).await;
+        futures_util::future::join_all(names.iter().map(|n| async {
+            if self.state().remotes.contains_key(n) {
+                let (hub, name, c) = (self.clone(), n.clone(), c.clone());
+                let mut task = tokio::spawn(async move {
+                    hub.warm(&name, &c).await;
+                });
+                if tokio::time::timeout(Duration::from_millis(500), &mut task)
+                    .await
+                    .is_err()
+                {
+                    let hub = self.clone();
+                    tokio::spawn(async move {
+                        let _ = task.await;
+                        hub.state().broadcast();
+                    });
+                }
+            } else {
+                self.warm(n, &c).await;
+            }
+        }))
+        .await;
         let s = self.state();
         let instructions = names
             .iter()
-            .filter(|n| enabled(&s.servers[*n]))
+            .filter(|n| c.allowed(&s.servers[*n]))
             .filter_map(|n| {
                 Some(format!(
                     "[{n}] {}",
@@ -392,8 +507,11 @@ impl Hub {
             let s = self.state();
             let opts = s.servers.get(&name).context("unknown server")?;
             let p = &opts["tools"][&tool];
-            if !enabled(opts) || (call && !enabled(p)) {
+            if !c.allowed(opts) || (call && !tool_enabled(opts, &tool)) {
                 return Err(blocked());
+            }
+            if let Some(r) = s.remotes.get(&name) {
+                r.check()?;
             }
             Ok(call && p["ask"] == true)
         };
@@ -424,7 +542,19 @@ impl Hub {
             if check()? && !asked {
                 return Err(blocked());
             }
-            lease.0.ready.get().unwrap().0.call(method, params).await
+            let reply = lease.0.ready.get().unwrap().0.call(method, params).await;
+            if reply
+                .as_ref()
+                .is_err_and(|e| e.downcast_ref::<RpcError>().is_none())
+            {
+                let mut s = self.state();
+                if s.remotes.contains_key(&name) {
+                    s.errors.insert(name.clone());
+                }
+            } else if reply.is_ok() {
+                self.state().errors.remove(&name);
+            }
+            reply
         }
         .await;
         if call {
@@ -458,7 +588,7 @@ impl Hub {
                 self.invoke(&c, method, msg["params"].clone()).await
             }
             _ => match LISTS.iter().find(|(m, _)| *m == method) {
-                Some((_, kind)) => Ok(self.state().listing(kind)),
+                Some((_, kind)) => Ok(self.state().listing(kind, &c)),
                 None => Err(RpcError(json!({"code":-32601,"message":"Method not found"})).into()),
             },
         };
@@ -481,6 +611,8 @@ impl Hub {
         let locked = s.lock_until > now();
         let mut stopped = vec![];
         let State {
+            errors,
+            remotes,
             servers,
             pool,
             restore,
@@ -492,6 +624,9 @@ impl Hub {
             let mut idle = opts["idle"].as_f64().unwrap_or(0.);
             if locked && (idle == 0. || idle > 20.) {
                 idle = 20.;
+            }
+            if p.dead() && remotes.contains_key(name) {
+                errors.insert(name.clone());
             }
             let drop = p.dead()
                 || opts["always"] != true
@@ -523,7 +658,14 @@ impl Hub {
                 if s.pool.contains_key(&key) || !enabled(&s.servers[&key.0]) {
                     continue;
                 }
-                if s.lock_until > now() || s.pool.len() >= s.limit {
+                if s.lock_until > now()
+                    || (!s.remotes.contains_key(&key.0)
+                        && s.pool
+                            .keys()
+                            .filter(|(n, _)| !s.remotes.contains_key(n))
+                            .count()
+                            >= s.limit)
+                {
                     s.restore.insert(key);
                     continue;
                 }
@@ -555,6 +697,11 @@ impl Hub {
                 }
             }
             for (name, opts) in map(&s.servers) {
+                if enabled(opts) {
+                    if let Some(r) = s.remotes.get(name) {
+                        r.maintain();
+                    }
+                }
                 for (tool, p) in std::iter::once(("", opts))
                     .chain(map(&opts["tools"]).map(|(k, v)| (k.as_str(), v)))
                 {
@@ -585,6 +732,53 @@ impl Hub {
             self.warm(&n, &c).await;
         }
     }
+    pub fn remote(&self, name: &str) -> Result<(Arc<oauth::Remote>, Option<u16>)> {
+        let s = self.state();
+        let r = s.remotes.get(name).context("unknown remote")?;
+        let port = s.launch[name]["oauth"]["callback_port"]
+            .as_u64()
+            .map(u16::try_from)
+            .transpose()?;
+        Ok((r.clone(), port))
+    }
+    pub async fn logout(&self, name: &str) -> Result<()> {
+        let (r, _) = self.remote(name)?;
+        r.logout().await?;
+        let mut s = self.state();
+        s.pool.retain(|(n, _), _| n != name);
+        s.catalog.remove(name);
+        let _ = fs::remove_file(s.path(name));
+        s.broadcast();
+        Ok(())
+    }
+    pub async fn callback(&self, q: HashMap<String, String>, port: u16) -> Result<()> {
+        let state = q.get("state").context("missing state")?;
+        let (name, r) = self
+            .state()
+            .remotes
+            .iter()
+            .find(|(_, r)| r.matches(state, port))
+            .map(|(n, r)| (n.clone(), r.clone()))
+            .context("invalid state")?;
+        r.callback(&q, port).await?;
+        let c = {
+            let mut s = self.state();
+            s.pool.retain(|(n, _), _| n != &name);
+            s.errors.remove(&name);
+            s.clients
+                .values()
+                .find(|c| c.allowed(&s.servers[&name]))
+                .cloned()
+        };
+        let hub = self.clone();
+        tokio::spawn(async move {
+            if let Some(c) = c {
+                let _ = hub.acquire(&name, &c).await;
+            }
+            hub.state().broadcast();
+        });
+        Ok(())
+    }
     pub fn status(&self) -> V {
         let s = self.state();
         let mut servers = vec![];
@@ -599,9 +793,13 @@ impl Hub {
                 .iter()
                 .map(|(p, _)| p.usage())
                 .fold((0, 0.), |(a, b), (x, y)| (a + x, b + y));
+            let auth = s.remotes.get(name).map(|r| r.status()).unwrap_or_default();
             let state = if !enabled(opts) {
                 "stopped"
-            } else if s.errors.contains(name) {
+            } else if s.errors.contains(name)
+                || auth["state"] == "required"
+                || s.pool.iter().any(|(k, p)| k.0 == *name && p.dead())
+            {
                 "error"
             } else if !peers.is_empty() {
                 "running"
@@ -616,11 +814,16 @@ impl Hub {
                 for item in rows(&data["lists"]["tools"]) {
                     if let Some(t) = item["name"].as_str() {
                         let p = &opts["tools"][t];
-                        tools.push(json!({"name":t,"enabled":enabled(p),"ask":p["ask"]==true}));
+                        tools.push(
+                            json!({"name":t,"enabled":tool_enabled(opts,t),"ask":p["ask"]==true}),
+                        );
                     }
                 }
             }
-            servers.push(json!({"name":name,"state":state,"cpu":cpu,"rss":rss,"calls":calls,"enabled":enabled(opts),"until":opts["until"].as_f64().unwrap_or(0.),"tools":tools}));
+            servers.push(json!({
+                "name":name,"auth":auth,"state":state,"cpu":cpu,"rss":rss,
+                "calls":calls,"enabled":enabled(opts),"until":opts["until"].as_f64().unwrap_or(0.),"tools":tools
+            }));
         }
         // Each connected client is one agent session (Claude Code, Codex, ...); `idle` is
         // seconds since its last tool call or connect, so the notch can tell busy from waiting.
@@ -631,6 +834,13 @@ impl Hub {
             .collect::<Vec<_>>();
         json!({"servers":servers,"asks":s.asks.values().map(|(v,_)|v).collect::<Vec<_>>(),"activity":s.activity,"agents":agents})
     }
+}
+fn tool_enabled(opts: &V, name: &str) -> bool {
+    let p = &opts["tools"][name];
+    enabled(p)
+        && (p.get("enabled").is_some()
+            || !opts["enabled_tools"].is_array()
+            || rows(&opts["enabled_tools"]).any(|v| v == name))
 }
 fn blocked() -> anyhow::Error {
     RpcError(json!({"code":-32001,"message":"Blocked by XNotch policy"})).into()
@@ -648,7 +858,7 @@ mod lease_tests {
             &serde_json::to_vec(&data).unwrap(),
         )
         .unwrap();
-        let hub = Hub::open(temp.path().to_owned(), &migrate::Keychain, 16).unwrap();
+        let hub = Hub::open(temp.path().to_owned(), Arc::new(migrate::Keychain), 16).unwrap();
         let c = Client::new(json!({"protocolVersion":"2025-06-18"}), true);
         hub.init(c).await;
         *hub.state()

@@ -22,13 +22,15 @@ enum Transport {
         input: tokio::sync::Mutex<ChildStdin>,
     },
     Http {
-        client: reqwest::Client,
+        remote: Arc<oauth::Remote>,
+        legacy: Mutex<Option<reqwest::Url>>,
         url: String,
         headers: Mutex<HeaderMap>,
     },
 }
 pub struct Peer {
     transport: Transport,
+    timeout: Duration,
     seq: AtomicU64,
     pending: Pending,
     events: Events,
@@ -46,19 +48,19 @@ impl Drop for Peer {
                 let _ = child.start_kill();
             }
             Transport::Http {
-                client,
+                remote,
+                legacy: _,
                 url,
                 headers,
             } => {
                 let h = headers.get_mut().unwrap().clone();
                 if h.contains_key("mcp-session-id") {
-                    let req = client
+                    let req = remote
+                        .http
                         .delete(url.as_str())
                         .headers(h)
                         .timeout(Duration::from_secs(3));
-                    tokio::spawn(async move {
-                        let _ = req.send().await;
-                    });
+                    remote.close(req);
                 }
             }
         }
@@ -78,6 +80,7 @@ fn deliver(msg: V, pending: &Pending, events: &Events) {
 async fn consume(
     response: reqwest::Response,
     expected: Option<u64>,
+    mut endpoint: Option<oneshot::Sender<String>>,
     pending: &Pending,
     events: &Events,
 ) -> Result<()> {
@@ -96,6 +99,7 @@ async fn consume(
         return Ok(());
     }
     let mut stream = response.bytes_stream();
+    let mut kind = String::new();
     let mut line = Vec::new();
     let mut data = String::new();
     while let Some(chunk) = stream.next().await {
@@ -106,19 +110,28 @@ async fn consume(
                 continue;
             }
             let s = std::str::from_utf8(&line)?.trim_end_matches('\r');
-            if let Some(part) = s.strip_prefix("data:") {
+            if let Some(part) = s.strip_prefix("event:") {
+                kind = part.trim().into();
+            } else if let Some(part) = s.strip_prefix("data:") {
                 data.push_str(part.trim_start());
                 data.push('\n');
             } else if s.is_empty() && !data.is_empty() {
-                let msg: V = serde_json::from_str(&data)?;
-                let done = expected.is_some()
-                    && msg["id"].as_u64() == expected
-                    && msg.get("method").is_none();
-                deliver(msg, pending, events);
-                data.clear();
-                if done {
-                    return Ok(());
+                if kind == "endpoint" {
+                    if let Some(tx) = endpoint.take() {
+                        let _ = tx.send(data.trim().to_owned());
+                    }
+                } else if matches!(kind.as_str(), "" | "message") {
+                    let msg: V = serde_json::from_str(&data)?;
+                    let done = expected.is_some()
+                        && msg["id"].as_u64() == expected
+                        && msg.get("method").is_none();
+                    deliver(msg, pending, events);
+                    if done {
+                        return Ok(());
+                    }
                 }
+                kind.clear();
+                data.clear();
             }
             line.clear();
         }
@@ -133,14 +146,17 @@ impl Drop for Waiter<'_> {
 }
 
 impl Peer {
-    pub async fn start(cfg: &V, params: &V, events: Events) -> Result<(Self, V)> {
+    pub async fn start(
+        cfg: &V,
+        remote: Option<Arc<oauth::Remote>>,
+        params: &V,
+        events: Events,
+    ) -> Result<(Self, V)> {
         let pending: Pending = Default::default();
         let dead = Arc::new(AtomicBool::new(false));
         let mut reader = None;
         let transport = if let Some(url) = cfg["url"].as_str() {
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?;
+            let remote = remote.context("invalid remote")?;
             let mut headers = HeaderMap::new();
             for (k, v) in map(&cfg["headers"]) {
                 headers.insert(
@@ -150,7 +166,8 @@ impl Peer {
             }
             headers.insert("accept", "application/json, text/event-stream".parse()?);
             Transport::Http {
-                client,
+                remote,
+                legacy: Mutex::new(None),
                 url: url.into(),
                 headers: Mutex::new(headers),
             }
@@ -193,6 +210,7 @@ impl Peer {
         };
         let peer = Self {
             transport,
+            timeout: timeout(cfg, "tool_timeout_sec", 120.),
             seq: AtomicU64::new(1),
             pending,
             events,
@@ -200,8 +218,14 @@ impl Peer {
             dead,
             sample: Mutex::new(None),
         };
+        if cfg["type"] == "sse" {
+            peer.open_stream().await?;
+        }
         let mut init = params.clone();
         init["capabilities"] = json!({});
+        if cfg["type"] == "sse" {
+            init["protocolVersion"] = json!("2024-11-05");
+        }
         let result = peer.call("initialize", init).await?;
         ensure!(result["protocolVersion"].is_string(), "no protocol version");
         if let Transport::Http { headers, .. } = &peer.transport {
@@ -213,20 +237,59 @@ impl Peer {
         peer.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
             .await?;
         if let Transport::Http {
-            client,
+            remote,
             url,
             headers,
+            legacy,
         } = &peer.transport
         {
-            let req = client.get(url).headers(headers.lock().unwrap().clone());
-            let (p, e) = (peer.pending.clone(), peer.events.clone());
-            *peer.reader.lock().unwrap() = Some(tokio::spawn(async move {
-                if let Ok(resp) = req.send().await {
-                    let _ = consume(resp, None, &p, &e).await;
-                }
-            }));
+            if legacy.lock().unwrap().is_none() {
+                let req = remote
+                    .http
+                    .get(url)
+                    .headers(headers.lock().unwrap().clone())
+                    .header("accept", "text/event-stream");
+                let (p, e, r) = (peer.pending.clone(), peer.events.clone(), remote.clone());
+                *peer.reader.lock().unwrap() = Some(tokio::spawn(async move {
+                    if let Ok(resp) = r.send(req).await {
+                        let _ = consume(resp, None, None, &p, &e).await;
+                    }
+                }));
+            }
         }
         Ok((peer, result))
+    }
+    async fn open_stream(&self) -> Result<()> {
+        let Transport::Http {
+            remote,
+            url,
+            headers,
+            legacy,
+        } = &self.transport
+        else {
+            bail!("expected remote")
+        };
+        let base = oauth::url(url)?;
+        let req = remote
+            .http
+            .get(base.clone())
+            .headers(headers.lock().unwrap().clone())
+            .header("accept", "text/event-stream");
+        let response = remote.send(req).await?;
+        let (tx, rx) = oneshot::channel();
+        let (p, e, d) = (self.pending.clone(), self.events.clone(), self.dead.clone());
+        *self.reader.lock().unwrap() = Some(tokio::spawn(async move {
+            let _ = consume(response, None, Some(tx), &p, &e).await;
+            d.store(true, Relaxed);
+            p.lock().unwrap().clear();
+        }));
+        let target = base.join(&rx.await?)?;
+        ensure!(
+            target.origin() == base.origin(),
+            "cross-origin SSE endpoint"
+        );
+        *legacy.lock().unwrap() = Some(oauth::url(target.as_str())?);
+        Ok(())
     }
     pub async fn send(&self, msg: V) -> Result<()> {
         match &self.transport {
@@ -236,15 +299,40 @@ impl Peer {
                 input.lock().await.write_all(&data).await?;
             }
             Transport::Http {
-                client,
+                remote,
+                legacy,
                 url,
                 headers,
             } => {
-                let req = client
-                    .post(url)
-                    .headers(headers.lock().unwrap().clone())
-                    .json(&msg);
-                let resp = req.send().await?;
+                let post = || {
+                    let target = legacy.lock().unwrap().clone();
+                    remote
+                        .http
+                        .post(target.as_ref().map_or(url.as_str(), |v| v.as_str()))
+                        .headers(headers.lock().unwrap().clone())
+                        .json(&msg)
+                };
+                let mut resp = remote.send(post()).await.inspect_err(|e| {
+                    if e.downcast_ref::<RpcError>().is_none() {
+                        self.dead.store(true, Relaxed);
+                    }
+                })?;
+                if msg["method"] == "initialize"
+                    && legacy.lock().unwrap().is_none()
+                    && matches!(resp.status().as_u16(), 400 | 404 | 405)
+                {
+                    drop(resp);
+                    self.open_stream().await?;
+                    let mut legacy_init = msg.clone();
+                    legacy_init["params"]["protocolVersion"] = json!("2024-11-05");
+                    let target = legacy.lock().unwrap().clone().context("missing endpoint")?;
+                    let req = remote
+                        .http
+                        .post(target)
+                        .headers(headers.lock().unwrap().clone())
+                        .json(&legacy_init);
+                    resp = remote.send(req).await?;
+                }
                 if resp.status() == 404 {
                     self.dead.store(true, Relaxed);
                 }
@@ -256,23 +344,32 @@ impl Peer {
                             .insert("mcp-session-id", sid.clone());
                     }
                 }
-                consume(resp, msg["id"].as_u64(), &self.pending, &self.events).await?;
+                if legacy.lock().unwrap().is_some() {
+                    ensure!(resp.status().is_success(), "SSE POST failed");
+                } else {
+                    consume(resp, msg["id"].as_u64(), None, &self.pending, &self.events).await?;
+                }
             }
         }
         Ok(())
     }
     pub async fn call(&self, method: &str, params: V) -> Result<V> {
+        ensure!(!self.dead.load(Relaxed), "upstream disconnected");
         let id = self.seq.fetch_add(1, Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
         let _cleanup = Waiter(self, id);
-        let reply = tokio::time::timeout(Duration::from_secs(120), async {
+        let reply = tokio::time::timeout(self.timeout, async {
             self.send(json!({"jsonrpc":"2.0","method":method,"params":params,"id":id}))
                 .await?;
             Ok::<_, anyhow::Error>(rx.await?)
         })
         .await??;
         if let Some(error) = reply.get("error") {
+            if matches!(self.transport, Transport::Http { .. }) {
+                // Do not surface arbitrary upstream diagnostics that might echo credentials.
+                return Err(RpcError(json!({"code":error["code"].as_i64().unwrap_or(-32603),"message":"Remote MCP request failed"})).into());
+            }
             return Err(RpcError(error.clone()).into());
         }
         Ok(reply["result"].clone())
@@ -350,3 +447,10 @@ impl std::fmt::Display for RpcError {
     }
 }
 impl std::error::Error for RpcError {}
+
+pub fn timeout(cfg: &V, key: &str, default: f64) -> Duration {
+    cfg[key]
+        .as_f64()
+        .and_then(|v| Duration::try_from_secs_f64(v).ok())
+        .unwrap_or(Duration::from_secs_f64(default))
+}

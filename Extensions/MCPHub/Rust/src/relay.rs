@@ -5,6 +5,15 @@ use std::{
 // Avoid starting a Tokio runtime, allocating a thread or parsing JSON in the relay.
 pub fn shim(root: &Path) -> Result<()> {
     let mut socket = std::os::unix::net::UnixStream::connect(root.join("hub.sock"))?;
+    let cwd = std::env::current_dir().ok();
+    let bytes = cwd
+        .as_deref()
+        .and_then(Path::to_str)
+        .unwrap_or("")
+        .as_bytes();
+    socket.write_all(&[0])?;
+    socket.write_all(&(bytes.len() as u32).to_be_bytes())?;
+    socket.write_all(bytes)?;
     use std::os::fd::AsRawFd;
     let mut fds = [0, socket.as_raw_fd()].map(|fd| libc::pollfd {
         fd,
