@@ -1,6 +1,6 @@
 use super::*;
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive},
@@ -12,7 +12,7 @@ use axum::{
 use hub::{Client, Hub};
 use std::future::IntoFuture;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, UnixListener, UnixStream},
     signal::unix::{signal, SignalKind},
 };
@@ -52,10 +52,60 @@ impl Api {
     pub fn router(self) -> Router {
         Router::new()
             .route("/control", post(control))
+            .route(
+                "/oauth/callback",
+                axum::routing::get(
+                    |State(api): State<Api>, Query(q): Query<HashMap<String, String>>| {
+                        callback(api.hub, q, PORT)
+                    },
+                ),
+            )
             .route("/mcp", post(rpc).get(stream).delete(end))
             .layer(DefaultBodyLimit::max(16 << 20))
             .with_state(self)
     }
+}
+pub const PORT: u16 = 48721;
+async fn callback(hub: Hub, q: HashMap<String, String>, port: u16) -> Reply {
+    hub.callback(q, port)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let headers = [
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+    ];
+    let page =
+        "<!doctype html><title>XNotch</title><h2>Signed in to XNotch</h2>You can close this tab.";
+    Ok((headers, axum::response::Html(page)).into_response())
+}
+async fn login(hub: Hub, name: &str) -> Result<V> {
+    let (remote, port) = hub.remote(name)?;
+    let port = port.unwrap_or(PORT);
+    let listener = if port != PORT {
+        Some(TcpListener::bind(("127.0.0.1", port)).await?)
+    } else {
+        None
+    };
+    let login = remote.login(port).await?;
+    if let Some(listener) = listener {
+        let state = text(&login["flow"])?.to_owned();
+        let app = Router::new().route(
+            "/oauth/callback",
+            axum::routing::get(move |Query(q): Query<HashMap<String, String>>| {
+                callback(hub.clone(), q, port)
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    while remote.matches(&state, port) {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                })
+                .await;
+        });
+    }
+    Ok(login)
 }
 async fn control(State(api): State<Api>, h: HeaderMap, Json(data): Json<V>) -> Reply {
     api.auth(&h, true)?;
@@ -73,13 +123,27 @@ async fn control(State(api): State<Api>, h: HeaderMap, Json(data): Json<V>) -> R
         hub.decide(id, data["allow"] == true);
     }
     if let Some(n) = data["server"].as_str() {
-        hub.policy(
-            n,
-            data["tool"].as_str().unwrap_or(""),
-            data["action"].as_str().unwrap_or(""),
-        )
-        .await
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+        match data["action"].as_str() {
+            Some("login_status") => {
+                let (remote, _) = hub.remote(n).map_err(|_| StatusCode::BAD_REQUEST)?;
+                let flow = data["flow"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
+                return Ok(Json(json!({"outcome":remote.outcome(flow)})).into_response());
+            }
+            Some("login") => {
+                return Ok(
+                    Json(login(hub, n).await.map_err(|_| StatusCode::BAD_REQUEST)?).into_response(),
+                )
+            }
+            Some("logout") => hub.logout(n).await.map_err(|_| StatusCode::BAD_REQUEST)?,
+            _ => hub
+                .policy(
+                    n,
+                    data["tool"].as_str().unwrap_or(""),
+                    data["action"].as_str().unwrap_or(""),
+                )
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST)?,
+        }
     }
     let stopped = (data["trim"] == true).then(|| hub.trim(true));
     let mut status = hub.status();
@@ -94,7 +158,11 @@ async fn rpc(State(api): State<Api>, h: HeaderMap, Json(msg): Json<V>) -> Reply 
         && msg["method"] == "initialize"
         && msg["params"].is_object()
     {
-        Client::new(msg["params"].clone(), false)
+        Client::at(
+            msg["params"].clone(),
+            false,
+            h.get("x-xnotch-cwd").and_then(|v| v.to_str().ok()),
+        )
     } else {
         api.session(&h)?
     };
@@ -136,13 +204,25 @@ impl Drop for Session {
 
 async fn relay(hub: Hub, socket: UnixStream) -> Result<()> {
     let (read, mut write) = socket.into_split();
-    let mut lines = BufReader::new(read).lines();
+    let mut read = BufReader::new(read);
+    // Old shims begin directly with JSON. A NUL introduces a length-prefixed UTF-8 path.
+    let cwd = if read.fill_buf().await?.first() == Some(&0) {
+        read.consume(1);
+        let len = read.read_u32().await? as usize;
+        ensure!(len <= 65536, "invalid path");
+        let mut buf = vec![0; len];
+        read.read_exact(&mut buf).await?;
+        String::from_utf8(buf).ok()
+    } else {
+        None
+    };
+    let mut lines = read.lines();
     let msg: V = serde_json::from_str(&lines.next_line().await?.context("no init")?)?;
     ensure!(
         msg["method"] == "initialize" && msg["params"].is_object(),
         "expected initialize"
     );
-    let c = Client::new(msg["params"].clone(), true);
+    let c = Client::at(msg["params"].clone(), true, cwd.as_deref());
     let mut events = c.events.subscribe();
     let _session = Session(hub.clone(), c.id.clone());
     let first = hub.handle(c.clone(), msg).await;
@@ -197,7 +277,7 @@ fn observe_pressure() {
 pub async fn run(root: PathBuf) -> Result<()> {
     let hub = Hub::open(
         root.clone(),
-        &migrate::Keychain,
+        Arc::new(migrate::Keychain),
         std::env::var("XNOTCH_MAX_INSTANCES")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -215,7 +295,7 @@ pub async fn run(root: PathBuf) -> Result<()> {
         token: token("client.token")?,
         admin: token("admin.token")?,
     };
-    let tcp = TcpListener::bind("127.0.0.1:48721").await?;
+    let tcp = TcpListener::bind(("127.0.0.1", PORT)).await?;
     let path = root.join("hub.sock");
     if path.exists() {
         fs::remove_file(&path)?;
@@ -243,4 +323,52 @@ pub async fn run(root: PathBuf) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub async fn cli(root: &Path, action: &str, name: &str) -> Result<()> {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let token = fs::read_to_string(root.join("admin.token"))?;
+    let control = |body: V| {
+        http.post(format!("http://127.0.0.1:{PORT}/control"))
+            .bearer_auth(token.trim())
+            .json(&body)
+    };
+    let login: V = control(json!({"action":action,"server":name}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    if action == "logout" {
+        return Ok(());
+    }
+    let url = oauth::url(text(&login["url"])?)?;
+    println!("{url}");
+    let _ = tokio::process::Command::new("/usr/bin/open")
+        .arg(url.as_str())
+        .status()
+        .await;
+    let start = Instant::now();
+    while start.elapsed().as_secs() < 310 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let status: V =
+            control(json!({"action":"login_status","server":name,"flow":login["flow"]}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+        match status["outcome"].as_str() {
+            Some("signedIn") => {
+                println!("Signed in to {name}");
+                return Ok(());
+            }
+            Some("pending") => continue,
+            _ => bail!("Sign-in failed or expired"),
+        }
+    }
+    bail!("Sign-in timed out")
 }

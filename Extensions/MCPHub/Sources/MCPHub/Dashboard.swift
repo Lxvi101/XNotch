@@ -89,14 +89,40 @@ struct Dashboard: View {
                 Text(server.name).fontWeight(.medium).lineLimit(1)
                 if server.until > Date.now.timeIntervalSince1970 {
                     Text("Off until \(Date(timeIntervalSince1970: server.until), style: .time)")
+                } else if model.loginFailed == server.name {
+                    Text("Sign-in failed · Try again").foregroundStyle(.orange)
+                } else if server.auth?.state == "required" {
+                    Text("Needs sign-in").foregroundStyle(.orange)
+                } else if server.auth != nil && server.state == "error" {
+                    Text("Unavailable").foregroundStyle(.secondary)
+                } else if server.auth?.state == "signedIn" {
+                    if let expiry = server.auth?.expires {
+                        Text("Signed in · Expires \(Date(timeIntervalSince1970: expiry), style: .time)")
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    } else {
+                        Text("Signed in").foregroundStyle(.secondary)
+                    }
                 } else {
                     Text(server.state.capitalized).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            Text("\(server.rss / 1048576) MB").help(String(format: "%.1f%% CPU", server.cpu))
+            if server.auth?.state == "required" {
+                Button(model.signingIn.contains(server.name) ? "Opening…" : "Sign in") {
+                    model.signIn(server.name)
+                }
+                .buttonStyle(.borderedProminent).tint(.mint).controlSize(.small)
+                .disabled(!server.enabled || model.signingIn.contains(server.name))
+            } else if server.auth == nil {
+                Text("\(server.rss / 1048576) MB").help(String(format: "%.1f%% CPU", server.cpu))
+            }
             Text("\(server.calls) calls").frame(width: 66, alignment: .trailing)
             Menu {
+                if server.auth?.hasGrant == true {
+                    Button("Sign out") { model.send(["server": server.name, "action": "logout"]) }
+                } else if server.auth?.state == "unknown" {
+                    Button("Sign in") { model.signIn(server.name) }.disabled(!server.enabled)
+                }
                 Button("Off for 1 hour") { model.send(["server": server.name, "action": "hour"]) }
                 Divider()
                 ForEach(server.tools, id: \.name) { tool in
