@@ -19,11 +19,12 @@ struct AIUsagePage: View {
     @MainActor
     static func height(for store: AIUsageStore) -> CGFloat {
         guard !store.connectedProviders.isEmpty else { return 60 }
+        if store.showingResets { return maxHeight }
         if let selected = store.selected, store.connectedProviders.contains(selected) {
             let details = ProviderDetails.height(state: store.state(for: selected), settings: store.settings)
             return min(maxHeight, details + 4)
         }
-        return ProviderTile.height + 4
+        return ProviderTile.height + 4 + (store.settings.reminders.overview || !store.due.isEmpty ? 38 : 0)
     }
 
     var body: some View {
@@ -53,28 +54,39 @@ struct AIUsagePage: View {
                                     namespace: namespace, actions: actions(for: selected))
                         .transition(.opacity)
                 } else {
-                    let grid = store.grid
-                    let frames = grid.frames(width: size.width - 8, height: ProviderTile.height, gap: Self.gap)
-                    ZStack(alignment: .topLeading) {
-                        ForEach(grid.placements) { tile in
-                            let frame = frames[tile.id] ?? .zero
-                            ProviderTile(provider: tile.id, state: store.state(for: tile.id), size: tile.size,
-                                         showsRemaining: store.settings.showsRemaining,
-                                         showsTodayPace: store.settings.showsTodayPace, now: now, namespace: namespace,
-                                         actions: actions(for: tile.id))
-                                .frame(width: frame.width, height: frame.height)
-                                .offset(x: frame.minX, y: frame.minY)
+                    VStack(spacing: 6) {
+                        if store.settings.reminders.overview || store.showingResets || !store.due.isEmpty {
+                            ResetViews(store: store, now: now, acknowledge: `extension`.acknowledge)
+                        }
+                        if !store.showingResets {
+                            tiles(now: now)
                         }
                     }
-                    .frame(width: size.width - 8, height: ProviderTile.height, alignment: .topLeading)
-                    .animation(KitMotion.content, value: grid)
-                    .transition(.opacity)
                 }
             }
             .padding(.horizontal, 4)
             .padding(.bottom, 4)
             .frame(maxHeight: .infinity, alignment: .top)
         }
+    }
+
+    private func tiles(now: Date) -> some View {
+        let grid = store.grid
+        let frames = grid.frames(width: size.width - 8, height: ProviderTile.height, gap: Self.gap)
+        return ZStack(alignment: .topLeading) {
+            ForEach(grid.placements) { tile in
+                let frame = frames[tile.id] ?? .zero
+                ProviderTile(provider: tile.id, state: store.state(for: tile.id), size: tile.size,
+                             showsRemaining: store.settings.showsRemaining,
+                             showsTodayPace: store.settings.showsTodayPace, now: now, namespace: namespace,
+                             actions: actions(for: tile.id))
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX, y: frame.minY)
+            }
+        }
+        .frame(width: size.width - 8, height: ProviderTile.height, alignment: .topLeading)
+        .animation(KitMotion.content, value: grid)
+        .transition(.opacity)
     }
 
     private func actions(for id: AIProviderID) -> ProviderTile.Actions {

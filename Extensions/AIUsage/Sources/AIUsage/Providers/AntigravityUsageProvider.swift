@@ -1,123 +1,76 @@
+import UsageCommand
+import CryptoKit
 import Foundation
 
-// Endpoints, request headers and the quota summary's shape follow the CLIProxyAPI Management Center
-// (MIT, router-for-me/Cli-Proxy-API-Management-Center), src/features/quota/providers/antigravity.
+enum AntigravitySource: String, Codable, Sendable {
+    case cli, t3
+}
 
-/// Antigravity's model quotas, read from the Google logins on the user's CLIProxyAPI hub. Antigravity has no
-/// login on this Mac that XNotch could read, so the hub is the only source, and its tokens never leave it.
-final class AntigravityUsageProvider: UsageProvider, @unchecked Sendable {
+/// Both modes leave authentication and quota retrieval to Google's official CLI.
+final class AntigravityUsageProvider: UsageProvider {
+    init(source: @escaping @Sendable () -> AntigravitySource) { self.source = source }
     let id = AIProviderID.antigravity
+    let source: @Sendable () -> AntigravitySource
 
-    /// Tried in order. The daily hosts can answer with a partial summary, so the rest fill in what's missing.
-    static let quotaURLs = [
-        "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-        "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
-        "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-    ].compactMap(URL.init(string:))
-    static let codeAssistURL = URL(string: "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist")!
-    /// Cloud Code turns away clients older than the hub's own Antigravity version.
-    static let userAgent = "antigravity/hub/2.23.0 darwin/arm64"
-
-    private let transport: HTTPTransport
-    private let hubs: CLIProxyHubLocator
-
-    init(transport: HTTPTransport, hubs: CLIProxyHubLocator) {
-        self.transport = transport
-        self.hubs = hubs
+    static func profileHomes(root: URL) throws -> [URL] {
+        let data = try Data(contentsOf: root.appendingPathComponent("settings.json"))
+        let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let instances = settings?["providerInstances"] as? [String: [String: Any]] ?? [:]
+        return instances.keys.sorted().compactMap { key in
+            guard let profile = instances[key], profile["driver"] as? String == "antigravity",
+                  profile["enabled"] as? Bool == true, profile["usageAccess"] as? String == "allowed" else { return nil }
+            let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+            let home = root.appendingPathComponent("providers/antigravity/\(hash)/usage-home")
+            return FileManager.default.fileExists(atPath: home.path) ? home : nil
+        }
     }
 
     func fetch(_ context: FetchContext) async throws -> ProviderUsageSnapshot {
-        guard let hub = hubs.connectedHub() else {
-            throw ProviderFailure(.notConnected, "Antigravity is read from a CLIProxyAPI hub. Connect yours, then add your "
-                + "Google account to it.")
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let mode = source()
+        let profiles = mode == .cli ? [home] : (try? Self.profileHomes(root: home.appendingPathComponent(".t3/userdata"))) ?? []
+        guard !profiles.isEmpty else {
+            throw ProviderFailure(.notConnected, "Enable usage for an Antigravity profile in T3 Code, or select the default CLI.")
         }
-        let accounts = try await hub.accounts(provider: .antigravity, transport: transport)
-        guard !accounts.isEmpty else {
-            throw ProviderFailure(.notConnected, "Your CLIProxyAPI hub at \(hub.host) has no Antigravity login yet. "
-                + "Choose Add Account to sign in with Google.")
+        let paths = [home.path + "/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+        guard let executable = paths.first(where: FileManager.default.isExecutableFile) else {
+            throw ProviderFailure(.notConnected, "Install the official Antigravity CLI v1.5.22 or later.")
         }
-        let readings = await withTaskGroup(of: (Int, Result<ProviderUsageSnapshot, Error>).self) { group in
-            for (offset, account) in accounts.enumerated() {
-                group.addTask {
-                    do { return (offset, .success(try await self.fetchAccount(account, hub: hub, now: context.now))) }
-                    catch { return (offset, .failure(error)) }
-                }
+        var windows = [QuotaWindow]()
+        var keys = [String]()
+        for (index, profile) in profiles.enumerated() {
+            try Task.checkCancellation()
+            let key = Hashing.key("agy", mode.rawValue, profile.path)
+            keys.append(key)
+            let label = "Account \(index + 1)"
+            let data = try? await UsageCommand.run(executable, ["usage", "--json"], home: profile)
+            let groups = data.map(Self.parseGroups) ?? []
+            let reading = Self.snapshot(groups: groups, accountKey: key, fingerprint: nil, planLabel: nil,
+                                        accountLabel: nil, now: context.now)
+            if profiles.count == 1, !groups.isEmpty {
+                var result = reading
+                result.source = mode == .cli ? .agy : .t3Profiles
+                return result
             }
-            var results: [(Int, Result<ProviderUsageSnapshot, Error>)] = []
-            for await result in group { results.append(result) }
-            return results.sorted { $0.0 < $1.0 }.map(\.1)
-        }
-        try Task.checkCancellation()
-        return try hub.merge(readings, provider: .antigravity, now: context.now)
-    }
-
-    private func fetchAccount(_ account: CLIProxyHub.Account, hub: CLIProxyHub, now: Date) async throws -> ProviderUsageSnapshot {
-        let relay = hub.relay(for: account, transport: transport)
-        let accountKey = Hashing.key("antigravity", hub.host, account.id)
-        do {
-            // The plan only labels the reading: its failure never hides the quotas.
-            async let assist = try? loadCodeAssist(relay)
-            var project = account.projectID
-            if project == nil { project = (await assist)?.project }
-            guard let project else {
-                throw ProviderFailure(.invalidResponse, "This Antigravity login on your hub has no Google Cloud project yet. "
-                    + "Sign it in again with Add Account.")
+            let main = reading.coreWindows.max { ($0.displayUsed ?? 0) < ($1.displayUsed ?? 0) }
+            for var window in reading.windows {
+                window.isCore = window.id == main?.id
+                window.id = key + "." + window.id
+                window.ownerKey = key
+                window.ownerLabel = label
+                window.label += " · " + label
+                window.shortLabel = window.isCore ? label : nil
+                windows.append(window)
             }
-            let groups = try await quota(project: project, relay: relay, now: now)
-            let tier = (await assist)?.tierName
-            return Self.snapshot(groups: groups, accountKey: accountKey, fingerprint: hub.fingerprint(for: .antigravity),
-                                 planLabel: tier, accountLabel: account.email, now: now)
-        } catch {
-            throw ProviderFailure.from(error, provider: .antigravity).identified(accountKey: accountKey, fingerprint: nil)
-        }
-    }
-
-    private func quota(project: String, relay: HTTPTransport, now: Date) async throws -> [QuotaGroup] {
-        let body = try JSONSerialization.data(withJSONObject: ["project": project])
-        var collected: [QuotaGroup] = []
-        var lastFailure: Error?
-        for url in Self.quotaURLs {
-            do {
-                let response = try await relay.send(request(url, body: body))
-                try ProviderFailure.check(response, provider: .antigravity,
-                                          signInHint: "Sign it in again with Add Account.", now: now)
-                let groups = Self.parseGroups(response.data)
-                guard !groups.isEmpty else { continue }
-                for group in groups {
-                    if let index = collected.firstIndex(where: { $0.id == group.id }) {
-                        let known = Set(collected[index].buckets.map(\.id))
-                        collected[index].buckets += group.buckets.filter { !known.contains($0.id) }
-                    } else {
-                        collected.append(group)
-                    }
-                }
-                if collected.contains(where: { $0.buckets.contains { $0.id.lowercased().hasPrefix("gemini-") } }) { break }
-            } catch let failure as ProviderFailure where failure.kind != .unauthorized {
-                // One host turning the request away says little: the next may answer.
-                lastFailure = failure
+            if groups.isEmpty {
+                windows.append(QuotaWindow(id: key, label: label, detail: "No reading", ownerKey: key, ownerLabel: label))
             }
         }
-        if collected.isEmpty {
-            throw lastFailure ?? ProviderFailure(.invalidResponse, "Antigravity reported no quotas for this login.")
+        guard windows.contains(where: { $0.percentUsed != nil }) else {
+            throw ProviderFailure(.unavailable, "No quota returned. Check your selected account in Antigravity or T3 Code.")
         }
-        return collected
-    }
-
-    private func loadCodeAssist(_ relay: HTTPTransport) async throws -> (project: String?, tierName: String?) {
-        let body = try JSONSerialization.data(withJSONObject: ["metadata": ["ideType": "ANTIGRAVITY"]])
-        let response = try await relay.send(request(Self.codeAssistURL, body: body))
-        guard (200...299).contains(response.statusCode),
-              let root = (try? JSONSerialization.jsonObject(with: response.data)) as? [String: Any] else { return (nil, nil) }
-        return (Self.project(in: root), Self.tierName(in: root))
-    }
-
-    private func request(_ url: URL, body: Data) -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.httpMethod = "POST"
-        request.httpBody = body
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        return request
+        return ProviderUsageSnapshot(provider: id, accountKey: Hashing.key(keys.joined()), windows: windows,
+                                     refreshedAt: context.now, source: .t3Profiles)
     }
 
     // MARK: Mapping
@@ -155,16 +108,19 @@ final class AntigravityUsageProvider: UsageProvider, @unchecked Sendable {
 
     static func parseGroups(_ data: Data) -> [QuotaGroup] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let groups = root["groups"] as? [[String: Any]] else { return [] }
+              root["status"] == nil || root["status"] as? String == "SUCCESS" else { return [] }
+        let command = root["command"] as? [String: Any]
+        let payload = command?["data"] as? [String: Any] ?? root
+        guard let groups = payload["groups"] as? [[String: Any]] else { return [] }
         return groups.enumerated().compactMap { offset, group in
             let label = (group["displayName"] as? String).nonEmpty ?? (group["display_name"] as? String).nonEmpty
-                ?? "Group \(offset + 1)"
+                ?? (group["name"] as? String).nonEmpty ?? "Group \(offset + 1)"
             let groupID = label.slug.isEmpty ? "group-\(offset + 1)" : label.slug
             let buckets = (group["buckets"] as? [[String: Any]] ?? []).enumerated().compactMap { index, bucket -> Bucket? in
                 guard let fraction = fraction(bucket["remainingFraction"] ?? bucket["remaining_fraction"]) else { return nil }
                 let window = (bucket["window"] as? String).nonEmpty
                 let id = (bucket["bucketId"] as? String).nonEmpty ?? (bucket["bucket_id"] as? String).nonEmpty
-                    ?? "\(groupID)-\(window ?? "bucket")-\(index + 1)"
+                    ?? (bucket["id"] as? String).nonEmpty ?? "\(groupID)-\(window ?? "bucket")-\(index + 1)"
                 let label = (bucket["displayName"] as? String).nonEmpty ?? (bucket["display_name"] as? String).nonEmpty
                     ?? (bucket["description"] as? String).nonEmpty ?? window ?? id
                 let reset = ISO8601.parse((bucket["resetTime"] as? String) ?? (bucket["reset_time"] as? String))
@@ -212,32 +168,14 @@ final class AntigravityUsageProvider: UsageProvider, @unchecked Sendable {
         windows = windows.filter(\.isCore) + windows.filter { !$0.isCore }
         return ProviderUsageSnapshot(provider: .antigravity, accountKey: accountKey, credentialFingerprint: fingerprint,
                                      planLabel: planLabel, accountLabel: accountLabel, windows: windows,
-                                     refreshedAt: now, source: .cliProxyHub)
+                                     refreshedAt: now, source: .agy)
     }
 
     /// "Gemini" out of "Gemini 3 Pro models", for the narrow tiles.
     static func shortName(_ label: String) -> String {
         let first = label.split(separator: " ").first.map(String.init) ?? label
+        if label.lowercased().contains("claude and gpt") { return "Claude/GPT" }
         return first.count <= 10 ? first : String(first.prefix(10))
     }
 
-    static func project(in root: [String: Any]) -> String? {
-        if let text = (root["cloudaicompanionProject"] as? String).nonEmpty { return text }
-        if let object = root["cloudaicompanionProject"] as? [String: Any] { return (object["id"] as? String).nonEmpty }
-        return nil
-    }
-
-    static func tierName(in root: [String: Any]) -> String? {
-        func name(_ key: String) -> String? {
-            guard let tier = root[key] as? [String: Any] else { return nil }
-            switch (tier["id"] as? String)?.lowercased() {
-            case "g1-pro-tier": return "Pro"
-            case "g1-ultra-tier": return "Ultra"
-            case "g1-ultra-lite-tier": return "Ultra Lite"
-            case "free-tier": return "Free"
-            default: return (tier["name"] as? String).nonEmpty
-            }
-        }
-        return name("paidTier") ?? name("currentTier")
-    }
 }

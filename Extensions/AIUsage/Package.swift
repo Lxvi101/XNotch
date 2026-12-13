@@ -9,11 +9,11 @@ let package = Package(
         .library(name: "AIUsage", type: .dynamic, targets: ["AIUsage"])
     ],
     dependencies: [
-        .package(path: "../../Kit")
+        .package(path: "../../Kit"), .package(path: "../../Shared/UsageCommand")
     ],
     targets: [
         // SQLite3, Security and LocalAuthentication come from the macOS SDK and link automatically.
-        .target(name: "AIUsage", dependencies: [.product(name: "XNotchKit", package: "Kit")]),
+        .target(name: "AIUsage", dependencies: ["UsageCommand", .product(name: "XNotchKit", package: "Kit")]),
         .testTarget(name: "AIUsageTests", dependencies: ["AIUsage"], resources: [.copy("Fixtures")])
     ]
 )

@@ -167,6 +167,8 @@ final class UsageCoordinator {
 
     private func isDue(_ id: AIProviderID, trigger: RefreshTrigger, at date: Date) -> Bool {
         let state = store.state(for: id)
+        // Avoid launching a quota subprocess on every page open or one-minute timer.
+        if id == .antigravity, let last = state.lastAttempt, date.timeIntervalSince(last) < 300 { return false }
         // Back off after consecutive failures: 1×, 2×, 4× the interval, up to 30 minutes.
         let failureCount = failures[id] ?? 0
         let backoff = failureCount == 0 ? 0 : min(interval * pow(2, Double(failureCount - 1)), max(interval, 30 * 60))

@@ -2,10 +2,10 @@
   "id": "ai-usage",
   "name": "AI Usage",
   "version": "1.0.0",
-  "summary": "Your Claude Code, Cursor and Codex limits.",
+  "summary": "Claude Code, Cursor, Codex and Antigravity limits and reset reminders.",
   "symbol": "chart.bar.fill",
   "tint": "#D97757",
   "principalClass": "AIUsagePrincipal",
-  "kit": { "abi": 3, "minAPI": "1.2.0" },
+  "kit": { "abi": 3, "minAPI": "1.13.0" },
   "creator": { "name": "XNotch" }
 }

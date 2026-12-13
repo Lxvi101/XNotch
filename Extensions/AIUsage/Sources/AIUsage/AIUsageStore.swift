@@ -4,7 +4,7 @@ import SwiftUI
 
 /// What the user chose in Settings. Persisted in the extension's defaults; never holds credentials.
 struct AIUsageSettings: Equatable, Sendable {
-    var enabled: Set<AIProviderID> = Set(AIProviderID.allCases)
+    var enabled: Set<AIProviderID> = [.claude, .cursor, .codex]
     var showsRemaining = false
     var refreshMinutes = 5
     var slowerOnLowPower = true
@@ -14,6 +14,8 @@ struct AIUsageSettings: Equatable, Sendable {
     var cursorSource: CursorSourcePreference = .automatic
     var badgesNearLimit = false
     var showsTodayPace = false
+    var antigravitySource = AntigravitySource.cli
+    var reminders = ReminderSettings()
     var layout = UsageLayout()
 
     static let refreshChoices = [1, 2, 5, 10, 15, 30, 60]
@@ -27,7 +29,7 @@ struct AIUsageSettings: Equatable, Sendable {
             // A provider added since these settings were saved starts switched on, like on a fresh install.
             let known = (defaults.array(forKey: Keys.knownProviders) as? [String]).map { Set($0) }
                 ?? ["claude", "cursor", "codex"]
-            settings.enabled.formUnion(AIProviderID.allCases.filter { !known.contains($0.rawValue) })
+            settings.enabled.formUnion(AIProviderID.allCases.filter { $0 != .antigravity && !known.contains($0.rawValue) })
         }
         settings.showsRemaining = defaults.object(forKey: Keys.showsRemaining) as? Bool ?? settings.showsRemaining
         if let minutes = defaults.object(forKey: Keys.refreshMinutes) as? Int, refreshChoices.contains(minutes) {
@@ -40,6 +42,9 @@ struct AIUsageSettings: Equatable, Sendable {
         settings.cursorSource = defaults.string(forKey: Keys.cursorSource).flatMap(CursorSourcePreference.init) ?? .automatic
         settings.badgesNearLimit = defaults.object(forKey: Keys.badgesNearLimit) as? Bool ?? settings.badgesNearLimit
         settings.showsTodayPace = defaults.object(forKey: Keys.showsTodayPace) as? Bool ?? settings.showsTodayPace
+        settings.antigravitySource = defaults.string(forKey: "agySource").flatMap(AntigravitySource.init) ?? .cli
+        if let data = defaults.data(forKey: "reminders.v1"),
+           let value = try? JSONDecoder().decode(ReminderSettings.self, from: data) { settings.reminders = value }
         settings.layout = UsageLayout(encoded: defaults.object(forKey: Keys.layout))
         return settings
     }
@@ -56,6 +61,8 @@ struct AIUsageSettings: Equatable, Sendable {
         defaults.set(cursorSource.rawValue, forKey: Keys.cursorSource)
         defaults.set(badgesNearLimit, forKey: Keys.badgesNearLimit)
         defaults.set(showsTodayPace, forKey: Keys.showsTodayPace)
+        defaults.set(antigravitySource.rawValue, forKey: "agySource")
+        defaults.set(try? JSONEncoder().encode(reminders), forKey: "reminders.v1")
         defaults.set(layout.encoded, forKey: Keys.layout)
     }
 
@@ -105,6 +112,10 @@ final class AIUsageStore: ObservableObject {
     @Published var selected: AIProviderID? {
         didSet { if selected != oldValue { onChange?() } }
     }
+    @Published var showingResets = false {
+        didSet { if showingResets != oldValue { onChange?() } }
+    }
+    @Published var due = [ResetEvent]()
     @Published private(set) var hasSavedCursorCookie = false
     /// True while XNotch waits for the user to finish signing in to Cursor in their browser.
     @Published var isSigningInToCursor = false
@@ -145,6 +156,7 @@ final class AIUsageStore: ObservableObject {
            let snapshots = try? JSONDecoder().decode([ProviderUsageSnapshot].self, from: data) {
             saved = snapshots
             for snapshot in snapshots {
+                if snapshot.provider == .antigravity && snapshot.source == .cliProxyHub { continue }
                 restored[snapshot.provider] = ProviderState(status: .stale, snapshot: snapshot,
                                                             message: "Last reading, from before XNotch restarted.")
             }

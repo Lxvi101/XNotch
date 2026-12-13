@@ -1,0 +1,11 @@
+{
+  "id": "colab",
+  "name": "Colab",
+  "version": "1.0.0",
+  "summary": "Compute units, hourly usage and active assignments on a remote Mac.",
+  "symbol": "infinity",
+  "tint": "#F9AB00",
+  "principalClass": "ColabPrincipal",
+  "kit": { "abi": 3, "minAPI": "1.3.0" },
+  "creator": { "name": "XNotch" }
+}
