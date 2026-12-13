@@ -634,10 +634,10 @@ public final class LassoController {
         if s.stage == .sticky, !s.model.isListening { beginEdit(s, mark.id) }
     }
 
-    /// In tap mode, outlines the element a click would mark, at most ten
-    /// lookups a second and one at a time.
+    /// Outlines the element a click would mark, while the key is held and in
+    /// tap mode, at most ten lookups a second and one at a time.
     private func updateHover(_ s: Session, display: DisplayID, point: CGPoint?) {
-        guard s.stage == .sticky, s.drawing == nil, s.model.editingID == nil, settings.identifyElements,
+        guard s.stage == .holding || s.stage == .sticky, s.drawing == nil, s.model.editingID == nil, settings.identifyElements,
               ElementInspector.isAuthorized, let point, let overlay = s.overlay(display) else {
             s.hoverPoint = nil
             if s.model.hover != nil { s.model.hover = nil }
@@ -663,7 +663,7 @@ public final class LassoController {
             let element = await ElementInspector.element(at: point, in: shot)
             guard let self, let s, self.session === s else { return }
             s.hoverInFlight = false
-            guard s.stage == .sticky, s.drawing == nil, s.model.editingID == nil,
+            guard s.stage == .holding || s.stage == .sticky, s.drawing == nil, s.model.editingID == nil,
                   let latest = s.hoverPoint, latest.display == display else {
                 if s.model.hover != nil { s.model.hover = nil }
                 return

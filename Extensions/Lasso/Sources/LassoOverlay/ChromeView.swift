@@ -123,14 +123,14 @@ private struct ExitEffect: ViewModifier {
 
 // MARK: Hover
 
-/// In tap mode, a faint outline around the element a click would mark.
+/// While holding and in tap mode, a faint outline around the element a click would mark.
 private struct HoverLayer: View {
     let model: OverlayModel
     let displayID: DisplayID
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if let hover = model.hover, hover.displayID == displayID, model.phase == .sticky {
+            if let hover = model.hover, hover.displayID == displayID, (model.phase == .holding || model.phase == .sticky) {
                 let frame = hover.frame.insetBy(dx: -4, dy: -4)
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(ChromeStyle.tint.opacity(0.07))
