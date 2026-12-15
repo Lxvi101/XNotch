@@ -242,9 +242,10 @@ struct SwitcherLayer: View {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { controller.toggleSwitcher() }
                     let width = min(proxy.size.width - 20, 400)
-                    SwitcherCard(controller: controller, model: controller.switcher)
+                    let height = proxy.size.height - NoteGeometry.header - 14
+                    SwitcherCard(controller: controller, model: controller.switcher, maxHeight: height)
                         .frame(width: width)
-                        .frame(maxHeight: proxy.size.height - NoteGeometry.header - 14, alignment: .top)
+                        .frame(maxHeight: height, alignment: .top)
                         .fixedSize(horizontal: false, vertical: true)
                         .offset(y: NoteGeometry.header)
                         .frame(maxWidth: .infinity)
@@ -263,26 +264,37 @@ struct SwitcherLayer: View {
 private struct SwitcherCard: View {
     let controller: NoteController
     @Bindable var model: SwitcherModel
+    /// What the note leaves the card; the list gets what the field, chips and keys don't take.
+    let maxHeight: CGFloat
     @FocusState private var focused: Bool
+    @State private var chromeTop: CGFloat = 92
+    @State private var chromeBottom: CGFloat = 38
+
+    /// At most 300 points of list, and never more than fits in the note,
+    /// so the last rows and the keys below stay on screen in a short note.
+    private var listHeight: CGFloat { max(min(300, maxHeight - chromeTop - chromeBottom), 60) }
 
     var body: some View {
         let sections = model.sections
         let flat = sections.flatMap(\.notes)
         VStack(alignment: .leading, spacing: 0) {
-            TextField("", text: $model.query, prompt: Text("Search notes, or type > for actions").foregroundStyle(.white.opacity(0.3)))
-                .textFieldStyle(.plain)
-                .font(.system(size: 16))
-                .foregroundStyle(.white.opacity(0.92))
-                .focused($focused)
-                .tint(noteAccent)
-                .padding(.horizontal, 16)
-                .frame(height: 46)
-            if !model.isCommandMode && model.library.spaces.count > 1 {
-                SpaceStrip(model: model)
+            VStack(alignment: .leading, spacing: 0) {
+                TextField("", text: $model.query, prompt: Text("Search notes, or type > for actions").foregroundStyle(.white.opacity(0.3)))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .focused($focused)
+                    .tint(noteAccent)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                if !model.isCommandMode && model.library.spaces.count > 1 {
+                    SpaceStrip(model: model)
+                }
+                Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
             }
-            Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeTop = $0 }
             if model.isCommandMode {
-                CommandList(controller: controller, model: model)
+                CommandList(controller: controller, model: model, maxHeight: listHeight)
             } else if flat.isEmpty {
                 VStack(spacing: 6) {
                     Text(model.query.isEmpty ? "No notes here yet." : "No notes match “\(model.query)” here.")
@@ -334,13 +346,16 @@ private struct SwitcherCard: View {
                         .padding(.horizontal, 6)
                         .padding(.bottom, 6)
                     }
-                    .frame(maxHeight: 300)
+                    .frame(maxHeight: listHeight)
                     .fixedSize(horizontal: false, vertical: true)
                     .onChange(of: model.selection) { _, index in
                         guard flat.indices.contains(index) else { return }
                         withAnimation(NoteMotion.content) { reader.scrollTo(flat[index].id) }
                     }
                 }
+                // Another space's notes replace the list at once: animated, the
+                // old and new rows cross-fade over each other.
+                .transaction(value: model.scope) { $0.animation = nil }
             }
             // The hints never widen the card: in a narrow note the least needed
             // ones go, rather than pushing the whole card past the note's edge.
@@ -350,6 +365,7 @@ private struct SwitcherCard: View {
                 footer(spaces: false, newNote: false, canOpen: !flat.isEmpty)
             }
             .padding(.vertical, 10)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeBottom = $0 }
         }
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -419,7 +435,19 @@ private struct SwitcherRow: View {
                     .foregroundStyle(.white.opacity(0.42))
                     .lineLimit(1)
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // The buttons don't take room from the text, which would cut the
+            // title anew and cross-fade the two cuts; it fades out under them.
+            .mask {
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .black.opacity(isSelected ? 0 : 1)], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 18)
+                    Rectangle().opacity(isSelected ? 0 : 1).frame(width: 52)
+                }
+            }
+        }
+        .overlay(alignment: .trailing) {
             if isSelected {
                 HStack(spacing: 2) {
                     RowButton(symbol: note.isPinned ? "pin.slash" : "pin", help: note.isPinned ? "Unpin" : "Pin") {
@@ -495,6 +523,7 @@ private struct KeyHint: View {
 private struct CommandList: View {
     let controller: NoteController
     let model: SwitcherModel
+    let maxHeight: CGFloat
 
     var body: some View {
         let commands = model.commands
@@ -526,7 +555,7 @@ private struct CommandList: View {
                     .padding(.horizontal, 6)
                     .padding(.bottom, 6)
                 }
-                .frame(maxHeight: 300)
+                .frame(maxHeight: maxHeight)
                 .fixedSize(horizontal: false, vertical: true)
                 .onChange(of: model.selection) { _, index in
                     guard commands.indices.contains(index) else { return }

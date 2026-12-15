@@ -126,6 +126,8 @@ final class NoteController: NSObject {
     private(set) var isClosing = false
     private var dismissedMentionLocation: Int?
     private var flashes = 0
+    /// Clears the drop highlight once no mouse button is held, should AppKit never say the drag ended.
+    private var dragWatch: Timer?
 
     init(note: Note, library: NoteLibrary) {
         state = NoteWindowState(note: note)
@@ -266,6 +268,7 @@ final class NoteController: NSObject {
     /// so the panel would otherwise keep it alive.
     func dismiss() {
         panel.orderOut(nil)
+        dragWatch?.invalidate()
         panel.contentView = nil
         panel.onKeyDown = nil
         panel.onKeyChange = nil
@@ -679,13 +682,32 @@ extension NoteController: NoteFileHandling {
         }
         if !state.isDragTarget {
             withAnimation(NoteMotion.hover) { state.isDragTarget = true }
+            watchDragEnd()
         }
         return .copy
     }
 
     func fileDragEnded() {
+        dragWatch?.invalidate()
+        dragWatch = nil
         guard state.isDragTarget else { return }
         withAnimation(NoteMotion.hover) { state.isDragTarget = false }
+    }
+
+    /// AppKit doesn't always tell a destination that a drag is over: a drop
+    /// that lands while the note takes the keys or moves the caret can leave
+    /// the note lit. A drag always holds a mouse button, so once none is held
+    /// the highlight goes.
+    private func watchDragEnd() {
+        dragWatch?.invalidate()
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { return timer.invalidate() }
+                if NSEvent.pressedMouseButtons == 0 { self.fileDragEnded() }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dragWatch = timer
     }
 
     func fileDropped(_ info: NSDraggingInfo, insertingAt index: Int?) -> Bool {
@@ -694,8 +716,8 @@ extension NoteController: NoteFileHandling {
             fileDragEnded()
             return false
         }
-        attach(from: info.draggingPasteboard, at: notePoint(info), insertingAt: index)
         fileDragEnded()
+        attach(from: info.draggingPasteboard, at: notePoint(info), insertingAt: index)
         return true
     }
 

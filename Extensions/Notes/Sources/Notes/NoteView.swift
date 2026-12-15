@@ -49,9 +49,10 @@ private struct NoteSurface: View {
                                    .init(color: .black.opacity(0.04), location: 1)],
                            startPoint: .top, endPoint: .bottom)
                 .clipShape(noteShape)
-            if target {
-                noteShape.strokeBorder(noteAccent.opacity(0.9), lineWidth: 1.6)
-            }
+            // Always there, only faded: a border inserted and removed within
+            // one drop could be left on screen by an interrupted transition.
+            noteShape.strokeBorder(noteAccent.opacity(0.9), lineWidth: 1.6)
+                .opacity(target ? 1 : 0)
         }
         .animation(NoteMotion.hover, value: target)
     }
