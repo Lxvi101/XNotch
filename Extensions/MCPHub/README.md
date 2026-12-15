@@ -91,8 +91,9 @@ verification. For example, this is a Claude `mcpServers` entry for PostHog.
 
 Open **XNotch → MCP** and click **Sign in** on each server. Before its
 first challenge use **… → Sign in**. Approve access in the browser,
-wait for **Signed in to XNotch**, then close the tab. A sign-in alert
-also opens the browser when clicked. Each grant serves all agents.
+wait for **Signed in to XNotch**, then close the tab. A server that
+needs sign-in never pops an alert in the notch; it only shows **Sign in**
+on the MCP page. Each grant serves all agents.
 A new login discovers tools and sends a list change to connected clients.
 Use **… → Sign out** to remove the grant and request revocation.
 Alternatively run `"$root/xnotch-mcp" login posthog` or

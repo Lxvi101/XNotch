@@ -74,7 +74,7 @@ private actor Control {
 }
 
 @MainActor
-final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding, NotchAlertResponding, SettingsPaneProviding {
+final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding, SettingsPaneProviding {
     static let id: ExtensionID = "mcp-hub"
     @Published var snapshot: Snapshot?
     @Published var pulse = false
@@ -131,14 +131,6 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
         }
     }
 
-    func didOpen(_ alert: NotchAlert) {
-        guard alert.value == "Sign in",
-              snapshot?.servers.contains(where: {
-                  $0.name == alert.title && $0.enabled && $0.auth?.state == "required"
-              }) == true else { return }
-        signIn(alert.title)
-    }
-
     func send(_ payload: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         Task { await refresh(data) }
@@ -156,13 +148,6 @@ final class HubExtension: ObservableObject, XNotchExtension, NotchPageProviding,
         if let ask = next?.asks.first, ask.id != previous?.asks.first?.id {
             host?.notch.showAlert(NotchAlert(symbol: "hand.raised.fill", tint: "#FFBD62",
                                             title: ask.server, value: "Review", page: "hub"))
-        } else if let server = next?.servers.first(where: { server in
-            guard server.enabled, server.auth?.state == "required" else { return false }
-            let old = previous?.servers.first { $0.name == server.name }
-            return old?.auth?.state != "required" || old?.auth?.alert != server.auth?.alert
-        }) {
-            host?.notch.showAlert(NotchAlert(symbol: "person.crop.circle.badge.key.fill", tint: "#FFBD62",
-                                            title: server.name, value: "Sign in", page: "hub"))
         } else if let next, let previous, previous.activity != next.activity {
             // Tool calls only pulse the dashboard; the agents activity already shows the
             // notch is busy, and an alert per call flickered the wings constantly.
