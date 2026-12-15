@@ -349,8 +349,23 @@ url = "https://mcp.sentry.dev/mcp"
     for path in ["/project/a", "/project/b"] {
         extra["projects"][path]["mcpServers"]["extra"] = json!({"url":"https://example.org/mcp"});
     }
+    let relay = root.join("xnotch-mcp-shim").to_string_lossy().to_string();
+    extra["mcpServers"]["xnotch"]["timeout"] = json!(150000);
     fs::write(&a, extra.to_string())?;
+    let codex = fs::read_to_string(&b)?.replace(
+        "[mcp_servers.xnotch]\n",
+        "[mcp_servers.xnotch]\n# keep me\ntool_timeout_sec = 150\n",
+    );
+    assert!(codex.contains("tool_timeout_sec = 150"));
+    fs::write(&b, codex)?;
     migrate::import(root, root, &vault, save, true)?;
+    let claude: V = serde_json::from_slice(&fs::read(&a)?)?;
+    assert_eq!(
+        claude["mcpServers"]["xnotch"],
+        json!({"command":relay,"timeout":150000})
+    );
+    let codex = fs::read_to_string(&b)?;
+    assert!(codex.contains("tool_timeout_sec = 150") && codex.contains("# keep me"));
     let merged: V = serde_json::from_slice(&fs::read(&registry)?)?;
     assert_eq!(
         merged["extra"]["paths"],

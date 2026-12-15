@@ -253,7 +253,8 @@ pub fn import(
             "expected server table"
         );
         for (name, entry) in map(entries) {
-            if merge && name == "xnotch" && entry == &json!({"command":binary}) {
+            // The installed relay entry may carry client options (e.g. Codex tool_timeout_sec).
+            if merge && name == "xnotch" && entry["command"] == json!(binary) {
                 continue;
             }
             ensure!(
@@ -340,10 +341,25 @@ pub fn import(
     }
     ensure!(!defs.is_empty(), "no servers to import");
 
-    claude["mcpServers"] = json!({"xnotch":{"command":binary}});
+    // Keep options the user set on an existing relay entry instead of resetting it.
+    let relay = &claude["mcpServers"]["xnotch"];
+    claude["mcpServers"] = json!({"xnotch": if merge && relay["command"] == json!(binary) {
+        relay.clone()
+    } else {
+        json!({"command":binary})
+    }});
     let mut table = Table::new();
-    table["xnotch"] = Item::Table(Table::new());
-    table["xnotch"]["command"] = toml_edit::value(binary.to_string_lossy().to_string());
+    match codex
+        .get("mcp_servers")
+        .and_then(|t| t.get("xnotch"))
+        .filter(|e| merge && e.get("command").and_then(|c| c.as_str()) == binary.to_str())
+    {
+        Some(entry) => table["xnotch"] = entry.clone(),
+        None => {
+            table["xnotch"] = Item::Table(Table::new());
+            table["xnotch"]["command"] = toml_edit::value(binary.to_string_lossy().to_string());
+        }
+    }
     codex["mcp_servers"] = Item::Table(table);
     let new_b = codex.to_string();
     new_b.parse::<DocumentMut>()?;
