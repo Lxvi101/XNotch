@@ -180,6 +180,13 @@ final class NoteLibrary {
 
     func bodyURL(for id: UUID) -> URL { notesFolder.appendingPathComponent("\(id.uuidString).md") }
 
+    /// Floating capture has a stable home, independent of the space being browsed.
+    var homeSpaceID: UUID {
+        let roots = spaces.filter { $0.parentID == nil }
+        return roots.first { $0.name.caseInsensitiveCompare("Personal") == .orderedSame }?.id
+            ?? roots.first?.id ?? activeSpaceID
+    }
+
     var activeSpace: NoteSpace? { spaces.first { $0.id == activeSpaceID } }
 
     /// A space's notes: pinned first, then the most recently changed.
@@ -321,9 +328,9 @@ final class NoteLibrary {
 
     /// A fresh note beside `parent`, or under the notch.
     @discardableResult
-    func newNote(beside parent: NoteController? = nil, from source: CGPoint? = nil, text: String = "") -> Note {
+    func newNote(beside parent: NoteController? = nil, from source: CGPoint? = nil, text: String = "", spaceID: UUID? = nil) -> Note {
         // Beside a note, in that note's space; from the notch, in the space being browsed.
-        let record = NoteRecord(id: UUID(), spaceID: parent?.note.spaceID ?? activeSpaceID, created: Date(), modified: Date(),
+        let record = NoteRecord(id: UUID(), spaceID: spaceID ?? parent?.note.spaceID ?? activeSpaceID, created: Date(), modified: Date(),
                                 isPinned: false, isOpen: true, frame: nil)
         let note = Note(record: record, text: text)
         note.frame = NotePlacement.frame(beside: parent?.noteFrame, avoiding: controllers.values.map(\.noteFrame))

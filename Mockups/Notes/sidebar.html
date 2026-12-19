@@ -1,0 +1,96 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>XNotch · Notes switcher studies</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;color:var(--foreground,#888)}main{max-width:880px;margin:auto}button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:8px;white-space:nowrap}button:hover{background:#ffffff13}button:active{transform:scale(.97)}svg{width:17px;height:17px;flex:none}nav,header,footer,.line,.search,.row,.tabs,.bar{display:flex;align-items:center;gap:8px}nav{justify-content:center;margin:8px 0 14px;gap:4px}nav button{padding:9px 14px;font-weight:550;font-size:13px}nav button.on{background:var(--secondary,#80808028);color:var(--foreground,#628afa);box-shadow:inset 0 0 0 1px #8883}
+.stage{position:relative;isolation:isolate;overflow:hidden;border-radius:var(--radius,18px);background:linear-gradient(167deg,#4f6997,#b1b8cf 31%,#ffd1ad 52%,#de958d 66%,#535882);padding:36px 16px;display:grid;place-items:center;min-height:555px;color:#f8f8fb;color-scheme:dark}
+.land{position:absolute;width:100%;height:100%;inset:0;z-index:-1}
+.app{width:min(100%,604px);min-width:0;background:linear-gradient(125deg,#323442f7,#202128fa 57%);border:1px solid #ffffff3b;border-radius:22px;box-shadow:0 18px 40px #0e122f54,0 2px 6px #0004,inset 0 1px #ffffff12;overflow:hidden;position:relative;letter-spacing:-.012em}
+header{height:56px;padding:0 16px;border-bottom:1px solid #ffffff14}header strong{font-size:17px;letter-spacing:-.03em}.grow{flex:1;min-width:0}.logo{background:linear-gradient(#ffdc7f,#ffae48);color:#4b3219;width:26px;height:26px;display:grid;place-items:center;border-radius:7px}.split{display:flex;background:#ffffff10;border:1px solid #ffffff13;border-radius:9px;font-size:12px;font-weight:550}.split button{padding:7px 10px}.split button+button{border-left:1px solid #ffffff19;border-radius:0 8px 8px 0;padding:6px}.split svg{width:14px;height:14px}
+.body{display:flex;height:373px}aside{width:178px;padding:14px 10px;overflow:auto;background:#ffffff05;border-right:1px solid #ffffff12}.side{width:100%;height:33px;padding:0 9px;justify-content:flex-start;gap:9px;font-size:13px}.side.child{padding-left:27px;color:#d0d1db}.side b,.row b,.path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}.side b{font-weight:500;flex:1}.side.on,.tabs .on,.bar .on{background:#ffffff19;color:white}.side.on b{font-weight:650}.count,time,small,.muted{color:#aaaeba;font-size:12px;font-variant-numeric:tabular-nums}.tag{color:var(--c);display:inline-flex;align-items:center;gap:5px}.label{margin:17px 9px 6px;font-size:11px;color:#a8abb8;font-weight:600;letter-spacing:.025em}.label button{width:22px;height:20px}.label svg{width:14px}.section{flex:1;min-width:0;display:flex;flex-direction:column;background:#11121736}.search{margin:14px 14px 7px;background:#ffffff0c;box-shadow:inset 0 0 0 1px #ffffff14;border-radius:10px;padding:0 10px;height:35px;color:#aaaeba;flex:none}.search:focus-within{box-shadow:0 0 0 2px #82baff99}input,textarea{background:none;border:0;outline:0;min-width:0;width:100%;color:white}input::placeholder{color:#a7a9b5}.search input{font-size:13px}.list{overflow:auto;flex:1;padding:0 8px 8px;scrollbar-width:thin;scrollbar-color:#fff2 transparent}.list .label{margin:9px 8px 5px}.row{width:100%;text-align:left;padding:10px 9px;gap:10px;border-radius:10px;cursor:grab;min-width:0;user-select:none}.row:hover{background:#ffffff0a}.row.selected{background:#ffffff12}.row b{display:block;font-weight:550;font-size:14px;line-height:20px}.row small{display:flex;gap:5px;align-items:center;margin-top:3px}.dot{background:var(--c);width:7px;height:7px;border-radius:50%;flex:none}.row .move{width:26px;height:26px;color:#b9bbc6}.move svg{width:16px}.row time{font-size:11px}footer{height:41px;border-top:1px solid #ffffff14;padding:0 16px;color:#b6b8c2;font-size:12px}footer button{padding:4px}.hot{outline:2px solid var(--c,#93c9ff);outline-offset:-2px;background:#ffffff1a!important}kbd{white-space:nowrap;font:11px -apple-system,sans-serif;background:#ffffff12;border-radius:4px;padding:2px 5px;color:#cccfd9}
+.compact{max-width:398px}.compact .body{height:380px}.tabs,.bar{padding:9px 12px 0;gap:4px}.tabs button,.bar button{font-size:12px;padding:8px;flex:1;min-width:0}.bar{overflow:auto;padding:6px 12px;scrollbar-width:thin}.bar button{flex:none;padding:6px}.bar svg{width:15px}.compact .search{margin:10px 12px 2px}
+.board{width:min(100%,660px)}.board .body{height:390px}.cols{display:flex;gap:12px;padding:8px 13px 14px;min-height:0;flex:1}.col{min-width:0;flex:1;display:flex;flex-direction:column;border-radius:12px;background:#ffffff05}.col>.side{font-size:15px;height:38px;flex:none}.col .row{background:#ffffff0a;margin:3px 0}.col .row:hover{background:#ffffff16}.col .bar{padding:3px 7px 7px;flex-wrap:wrap}.col .bar button{background:#ffffff0d}.col .bar button.on{background:#ffffff28}.col .row b{font-size:13px}.col .row{gap:6px}.col .row small{font-size:11px}
+.sheet{position:absolute;inset:0;background:#0c0d1466;display:grid;place-items:center;padding:14px;backdrop-filter:blur(5px);z-index:2}.box{background:#30313a;border-radius:16px;padding:16px;width:min(100%,330px);box-shadow:0 12px 34px #0005;border:1px solid #ffffff20;max-height:100%;overflow:auto}.box h3{margin:0 0 12px}.box input,.box textarea,select{background:#181920;border-radius:8px;padding:10px;margin-bottom:10px}.box textarea{height:110px;resize:none}.box .line button{padding:7px 12px;background:#ffffff10}.box .line .primary{background:#3677d5}.box select{width:100%}.tip{text-align:center;margin:13px auto 6px;font-size:13px;line-height:1.55;max-width:580px}.empty{padding:22px 10px;text-align:center;color:#bbb}.undo{color:#9acbff}.row:focus-visible,button:focus-visible{outline:2px solid #9acbff}
+@media(max-width:550px){.stage{padding:22px 7px}.app{border-radius:16px}nav button{padding:8px;font-size:12px}nav svg,.row time,.row>.tag,.side .count,footer kbd,.board .row .dot{display:none}aside{width:110px;padding:10px 3px}.side{padding:0 4px;gap:4px;font-size:12px}.side.child{padding-left:12px}.label{margin-left:4px}.search{margin:10px 6px 5px}.row{gap:4px;padding:9px 4px}.row b{font-size:13px}.list{padding:0 4px}.cols{padding:6px;gap:5px}.col .bar{padding:3px}.col .row{gap:0}.col .row b{white-space:normal;line-height:16px}.col .row small{font-size:10px}.col .row .move{width:19px}.board .body{height:430px}header,footer{padding:0 9px}.split button{padding:7px}.tabs button{padding:7px 3px}.tabs .count{display:none}.row small{font-size:11px}footer{font-size:11px}}
+.choose{font-size:12px;color:#c0c6d6;padding:6px}.check{flex:none;width:15px;height:15px;border:1px solid #ffffff50;border-radius:50%;display:grid;place-items:center;font-size:10px}.selected .check{background:#4787ed}.undo:disabled{opacity:.45} @media(max-width:390px){.logo{display:none}header{gap:4px}header strong{font-size:15px}.choose{padding:3px}}@media(max-width:330px){header strong{display:none}}
+</style>
+<main><nav></nav><div class="stage">
+<svg class="land" viewBox="0 0 800 560" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="ridge" x2="0.8" y2="1"><stop stop-color="#81769a"/><stop offset="1" stop-color="#363e6b"/></linearGradient><filter id="grain"><feTurbulence baseFrequency=".7" numOctaves="3" stitchTiles="stitch"/></filter></defs>
+<path fill="#bb8997" d="M0 267Q130 215 240 284T510 260T800 181V560H0"/>
+<path fill="url(#ridge)" d="M0 195C120 227 169 322 335 317S650 176 800 240V560H0"/>
+<path fill="#434673" d="M0 350C153 348 185 278 360 351S633 343 800 286V560H0"/>
+<path fill="#303862" d="M0 319C160 361 242 499 476 428S720 362 800 377V560H0"/>
+<path fill="#202c51" d="M0 457Q152 372 347 469T800 405V560H0"/>
+<path fill="#141e3b" d="M0 499Q121 437 281 510T800 483V560H0"/>
+<rect width="100%" height="100%" filter="url(#grain)" opacity=".085"/></svg>
+<div class="app"></div></div><div class="tip"></div></main>
+<script>
+const $=s=>document.querySelector(s),app=$('.app'),icons={
+side:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M10 4v16',
+tabs:'M3 5h18M3 12h18M3 19h12',board:'M3 4h7v16H3zM14 4h7v16h-7z',
+note:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M3 9h18M7 13h9M7 17h6',
+folder:'M2 7q0-2 2-2h6l2 2h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z',
+all:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+person:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 20c0-8 16-8 16 0z',
+spark:'M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2v6m-3-3h6',
+search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+plus:'M5 12h14M12 5v14',down:'M6 9l6 6 6-6',move:'M10 6H5q-2 0-2 2v10q0 2 2 2h13q2 0 2-2v-5M10 14L21 3M13 3h8v8',back:'M10 5l-7 7 7 7M3 12h18',pin:'M8 3h8l-1 7 4 4H5l4-4zM12 14v7'}
+const I=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>',esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
+let mode=0,scope=0,q='',undo=null,selected=0
+let picking=false,picked=new Set()
+function togglePick(){picking=!picking;picked.clear();draw()}
+function pick(id){if(!picking)return edit(id);let areas=[...document.querySelectorAll('.list')],offsets=areas.map(a=>a.scrollTop);if(picked.has(id))picked.delete(id);else picked.add(id);draw();document.querySelectorAll('.list').forEach((a,i)=>a.scrollTop=offsets[i])}
+let folders=[['All Notes',0,'#c7c9d4','all'],['Personal',1,'#88bdff','person'],['Prompts',2,'#ffab70','spark'],['Work',1],['Ideas',1],['Writing',2],['Design',2]]
+let notes=[
+['review@mealplan.club',2,'Now','MealPlanClub review account'],
+['Weekend packing list',1,'12m','Camera, charger, walking shoes'],
+['MealPlanClub launch',3,'36m','Review the onboarding flow and launch email.'],
+['I don’t think I can keep this a secret for…',5,'5h','Draft three alternative opening lines.'],
+['Plan once. Spend less. Eat better.',5,'6h','Write a short landing page introduction.'],
+['Notes switcher sketches',4,'7h','Make returning to Personal a single click.'],
+['Weekly planning',1,'Yesterday','Pick three things to finish this week.'],
+['App icon directions',6,'Yesterday','Explore warm gradients and soft shadows.'],
+['Groceries',1,'Mon','Lemons, basil, pasta'],
+['Release checklist',3,'Mon','Check release notes and screenshots.'],
+['Summarize customer feedback',2,'Tue','Group recurring requests by theme.'],
+['Travel ideas',4,'Wed','Porto, Lisbon, Madrid']
+]
+const root=id=>folders[id][1],name=id=>esc(folders[id][0]),color=id=>folders[root(id)][2],path=id=>(id!==root(id)?name(root(id))+' › ':'')+name(id),tag=id=>'<span class="tag" style="--c:'+color(id)+'">'+I(folders[id][3]||'folder')+'</span>'
+const children=id=>folders.map((_,i)=>i).filter(i=>root(i)===id&&i!==id),inside=(n,id)=>!id||n[1]===id||root(n[1])===id
+function target(id,cls='side',count=true){return `<button data-to="${id}" style="--c:${color(id)}" class="${cls} ${scope===id?'on':''} ${id!==root(id)?'child':''}" onclick="go(${id})">${tag(id)}<b>${name(id)}</b>${count?'<span class="count">'+notes.filter(n=>inside(n,id)).length+'</span>':''}</button>`}
+function go(id){scope=id;q='';draw()}
+function row(n){let id=notes.indexOf(n);return `<div class="row ${(picking?picked.has(id):selected===id)?'selected':''}" draggable="true" tabindex="0" role="button" onkeydown="if(event.key==='Enter'&&event.target===this)pick(${id})" onclick="pick(${id})" ondragstart="event.dataTransfer.setData('text/plain','note:${id}');event.dataTransfer.effectAllowed='move'" style="--c:${color(n[1])}">${picking?'<span class="check">'+(picked.has(id)?'✓':'')+'</span>':'<span class="dot"></span>'}<div class="grow"><b>${esc(n[0])}</b><small><span class="path">${mode===2?name(n[1]):path(n[1])}</span>${mode===2?' · '+n[2]:''}</small></div>${mode!==2?'<time>'+n[2]+'</time>':''}<button class="move" title="Move note…" onclick="event.stopPropagation();moveMenu(${id})">${I('move')}</button></div>`}
+const add=id=>`<button title="New folder" onclick="newFolder(${id||1})">${I('plus')}</button>`
+function bar(id){return '<div class="bar">'+children(id).map(i=>target(i,'',false)).join('')+add(id)+'</div>'}
+function draw(){
+$('nav').innerHTML=['Sidebar','Compact','Side by side'].map((t,i)=>`<button class="${mode===i?'on':''}" onclick="mode=${i};go(${i===1?2:0})">${I(['side','tabs','board'][i])}${t}</button>`).join('')
+$('.tip').textContent=['Drag a note onto a space or folder. Use the arrow on any note to move it without dragging.','Tap Personal to switch back. New notes still go to Personal while you browse Prompts.','Drag between columns or use Select to move several notes at once.'][mode]
+app.className='app '+['sidebar','compact','board'][mode]
+app.innerHTML=`<header><div class="logo">${I('note')}</div><strong>Notes</strong><div class="grow"></div><button class="choose" onclick="togglePick()">${picking?'Done':'Select'}</button><div class="split"><button onclick="edit(-1)">${I('plus')} New in <span style="color:${color(1)}">Personal</span></button><button onclick="destinations(-1)" title="New note elsewhere">${I('down')}</button></div></header>
+<div class="body">${mode===0?'<aside>'+target(0)+'<div class="label line"><span class="grow">Spaces</span>'+add(1)+'</div>'+[1,2].map(i=>target(i)+children(i).map(j=>target(j)).join('')).join('')+'</aside>':''}
+<div class="section">${mode===1?'<div class="tabs">'+[0,1,2].map(i=>target(i,'')).join('')+'</div>':''}
+<div class="search">${I('search')}<input type="search" aria-label="Search all notes" placeholder="Search all notes" value="${esc(q)}" oninput="q=this.value;results()"><kbd>⌘ F</kbd></div>
+${mode===1&&scope?bar(root(scope)):''}<div id="results" class="${mode===2?'cols':'list'}"></div></div></div>
+<footer>${picking?`<span class="grow">${picked.size} selected</span><button class="undo" ${picked.size?'':'disabled'} onclick="destinations([...picked][0])">Move selected…</button>`:undo?`<span class="path grow">Moved to ${path(undo.to)}</span><button class="undo" onclick="undo.changes.forEach(([n,from])=>n[1]=from);undo=null;draw()">Undo</button>`:`<button onclick="go(1)">${I('back')} Personal <kbd>⌘ 1</kbd></button><div class="grow"></div><button onclick="go(0)">All notes <kbd>⌘ 0</kbd></button><button onclick="newFolder(${root(scope)||1})">${I('folder')} New folder</button>`}</footer>`
+results()
+}
+function results(){
+const filtered=notes.filter(n=>[n[0],n[3],folders[n[1]][0]].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+const list=a=>a.map(row).join('')||'<div class="empty">'+(q?'No matching notes':'No notes here yet')+'</div>'
+if(mode===2){$('#results').innerHTML=[1,2].map(i=>{let id=root(scope)===i&&!q?scope:i;return `<section class="col" data-to="${i}" style="--c:${color(i)}">${target(i)}${bar(i)}<div class="list">${list(filtered.filter(n=>inside(n,id)))}</div></section>`}).join('');return}
+let a=filtered.filter(n=>inside(n,q?0:scope))
+$('#results').innerHTML='<div class="line label"><span class="grow">'+(q?'Results in all spaces':scope?path(scope):'Recently edited')+'</span>'+a.length+' notes</div>'+list(a)
+}
+function sheet(html){app.insertAdjacentHTML('beforeend','<div class="sheet" onclick="if(event.target===this)this.remove()"><div class="box">'+html+'</div></div>')}
+function destinations(id){sheet('<h3>'+(id<0?'New note in…':'Move to…')+'</h3>'+[1,...children(1),2,...children(2)].map(i=>`<button class="side ${i!==root(i)?'child':''}" onclick="${id<0?'edit(-1,'+i+')':'move('+id+','+i+')'}">${tag(i)}${name(i)}${picked.size<2&&notes[id]?.[1]===i?' ✓':''}</button>`).join('')+'<button class="side" onclick="draw()">Cancel</button>')}
+function moveMenu(id){destinations(id)}
+function move(id,to){let n=notes[id];if(!n||!to)return;let changes=(picked.has(id)?[...picked]:[id]).map(i=>notes[i]).filter(x=>x[1]!==to).map(x=>[x,x[1]]);if(changes.length){undo={changes,to};changes.forEach(([x])=>x[1]=to)}picked.clear();picking=false;draw()}
+function actions(label){return '<div class="line"><div class="grow"></div><button type="button" onclick="draw()">Cancel</button><button class="primary">'+label+'</button></div>'}
+function edit(id,to=1){$('.sheet')?.remove();let n=notes[id]||['',to,'',''];sheet(`<form><h3>${id<0?'New note':'Edit note'}</h3><select aria-label="Save in">${folders.map((f,i)=>i?`<option value="${i}" ${n[1]===i?'selected':''}>${path(i)}</option>`:'').join('')}</select><input required pattern=".*\\S.*" placeholder="Title" value="${esc(n[0])}"><textarea placeholder="Start writing…">${esc(n[3])}</textarea>${actions('Save')}</form>`);$('.box input').focus();$('form').onsubmit=e=>{e.preventDefault();let dest=+ $('select').value;n.splice(0,4,$('.box input').value.trim(),dest,'Now',$('textarea').value);if(id>=0)notes.splice(id,1);notes.unshift(n);selected=0;picking=false;picked.clear();undo=null;go(dest)}}
+function newFolder(parent){sheet(`<form><h3>New folder</h3><select aria-label="Parent space"><option value="1">Personal</option><option value="2">Prompts</option></select><input required pattern=".*\\S.*" maxlength="28" placeholder="Folder name">${actions('Create')}</form>`);$('select').value=parent;$('.box input').focus();$('form').onsubmit=e=>{e.preventDefault();folders.push([$('.box input').value.trim(),+$('select').value]);go(folders.length-1)}}
+function clearHot(){document.querySelectorAll('.hot').forEach(el=>el.classList.remove('hot'))}
+app.ondragover=e=>{let t=e.target.closest('[data-to]');clearHot();if(+t?.dataset.to){e.preventDefault();t.classList.add('hot')}}
+app.ondragleave=e=>{if(!app.contains(e.relatedTarget))clearHot()}
+app.ondragend=clearHot
+app.ondrop=e=>{e.preventDefault();clearHot();let m=/^note:(\d+)$/.exec(e.dataTransfer.getData('text/plain')),t=e.target.closest('[data-to]');if(m&&t)move(+m[1],+t.dataset.to)}
+document.onkeydown=e=>{if(e.key==='Escape'){if($('.sheet'))draw();else if(picking)togglePick();else go(0);return}if($('.sheet'))return;if(e.metaKey||e.ctrlKey){if(['0','1','2','f'].includes(e.key)){e.preventDefault();if(e.key==='f')$('.search input').focus();else go(+e.key)}}}
+draw()
+</script></html>

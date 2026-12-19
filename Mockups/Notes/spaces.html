@@ -1,0 +1,319 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>XNotch · Notes · Space cards</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;color:var(--foreground,#888)}main{max-width:880px;margin:auto}button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:8px;white-space:nowrap}button:hover{background:#ffffff13}button:active{transform:scale(.97)}svg{width:17px;height:17px;flex:none}nav,header,footer,.line,.search,.row,.tabs,.bar{display:flex;align-items:center;gap:8px}nav{justify-content:center;margin:8px 0 14px;gap:4px}nav button{padding:9px 14px;font-weight:550;font-size:13px}nav button.on{background:var(--secondary,#80808028);color:var(--foreground,#628afa);box-shadow:inset 0 0 0 1px #8883}
+.stage{position:relative;isolation:isolate;overflow:hidden;border-radius:var(--radius,18px);background:linear-gradient(167deg,#4f6997,#b1b8cf 31%,#ffd1ad 52%,#de958d 66%,#535882);padding:36px 16px;display:grid;place-items:center;min-height:555px;color:#f8f8fb;color-scheme:dark}
+.land{position:absolute;width:100%;height:100%;inset:0;z-index:-1}
+.app{width:min(100%,604px);min-width:0;background:linear-gradient(125deg,#323442f7,#202128fa 57%);border:1px solid #ffffff3b;border-radius:22px;box-shadow:0 18px 40px #0e122f54,0 2px 6px #0004,inset 0 1px #ffffff12;overflow:hidden;position:relative;letter-spacing:-.012em}
+header{height:56px;padding:0 16px;border-bottom:1px solid #ffffff14}header strong{font-size:17px;letter-spacing:-.03em}.grow{flex:1;min-width:0}.logo{background:linear-gradient(#ffdc7f,#ffae48);color:#4b3219;width:26px;height:26px;display:grid;place-items:center;border-radius:7px}.split{display:flex;background:#ffffff10;border:1px solid #ffffff13;border-radius:9px;font-size:12px;font-weight:550}.split button{padding:7px 10px}.split button+button{border-left:1px solid #ffffff19;border-radius:0 8px 8px 0;padding:6px}.split svg{width:14px;height:14px}
+.body{display:flex;height:373px}aside{width:178px;padding:14px 10px;overflow:auto;background:#ffffff05;border-right:1px solid #ffffff12}.side{width:100%;height:33px;padding:0 9px;justify-content:flex-start;gap:9px;font-size:13px}.side.child{padding-left:27px;color:#d0d1db}.side b,.row b,.path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}.side b{font-weight:500;flex:1}.side.on,.tabs .on,.bar .on{background:#ffffff19;color:white}.side.on b{font-weight:650}.count,time,small,.muted{color:#aaaeba;font-size:12px;font-variant-numeric:tabular-nums}.tag{color:var(--c);display:inline-flex;align-items:center;gap:5px}.label{margin:17px 9px 6px;font-size:11px;color:#a8abb8;font-weight:600;letter-spacing:.025em}.label button{width:22px;height:20px}.label svg{width:14px}.section{flex:1;min-width:0;display:flex;flex-direction:column;background:#11121736}.search{margin:14px 14px 7px;background:#ffffff0c;box-shadow:inset 0 0 0 1px #ffffff14;border-radius:10px;padding:0 10px;height:35px;color:#aaaeba;flex:none}.search:focus-within{box-shadow:0 0 0 2px #82baff99}input,textarea{background:none;border:0;outline:0;min-width:0;width:100%;color:white}input::placeholder{color:#a7a9b5}.search input{font-size:13px}.list{overflow:auto;flex:1;padding:0 8px 8px;scrollbar-width:thin;scrollbar-color:#fff2 transparent}.list .label{margin:9px 8px 5px}.row{width:100%;text-align:left;padding:10px 9px;gap:10px;border-radius:10px;cursor:grab;min-width:0;user-select:none}.row:hover{background:#ffffff0a}.row.selected{background:#ffffff12}.row b{display:block;font-weight:550;font-size:14px;line-height:20px}.row small{display:flex;gap:5px;align-items:center;margin-top:3px}.dot{background:var(--c);width:7px;height:7px;border-radius:50%;flex:none}.row .move{width:26px;height:26px;color:#b9bbc6}.move svg{width:16px}.row time{font-size:11px}footer{height:41px;border-top:1px solid #ffffff14;padding:0 16px;color:#b6b8c2;font-size:12px}footer button{padding:4px}.hot{outline:2px solid var(--c,#93c9ff);outline-offset:-2px;background:#ffffff1a!important}kbd{white-space:nowrap;font:11px -apple-system,sans-serif;background:#ffffff12;border-radius:4px;padding:2px 5px;color:#cccfd9}
+.compact{max-width:398px}.compact .body{height:380px}.tabs,.bar{padding:9px 12px 0;gap:4px}.tabs button,.bar button{font-size:12px;padding:8px;flex:1;min-width:0}.bar{overflow:auto;padding:6px 12px;scrollbar-width:thin}.bar button{flex:none;padding:6px}.bar svg{width:15px}.compact .search{margin:10px 12px 2px}
+.board{width:min(100%,660px)}.board .body{height:390px}.cols{display:flex;gap:12px;padding:8px 13px 14px;min-height:0;flex:1}.col{min-width:0;flex:1;display:flex;flex-direction:column;border-radius:12px;background:#ffffff05}.col>.side{font-size:15px;height:38px;flex:none}.col .row{background:#ffffff0a;margin:3px 0}.col .row:hover{background:#ffffff16}.col .bar{padding:3px 7px 7px;flex-wrap:wrap}.col .bar button{background:#ffffff0d}.col .bar button.on{background:#ffffff28}.col .row b{font-size:13px}.col .row{gap:6px}.col .row small{font-size:11px}
+.sheet{position:absolute;inset:0;background:#0c0d1466;display:grid;place-items:center;padding:14px;backdrop-filter:blur(5px);z-index:2}.box{background:#30313a;border-radius:16px;padding:16px;width:min(100%,330px);box-shadow:0 12px 34px #0005;border:1px solid #ffffff20;max-height:100%;overflow:auto}.box h3{margin:0 0 12px}.box input,.box textarea,select{background:#181920;border-radius:8px;padding:10px;margin-bottom:10px}.box textarea{height:110px;resize:none}.box .line button{padding:7px 12px;background:#ffffff10}.box .line .primary{background:#3677d5}.box select{width:100%}.tip{text-align:center;margin:13px auto 6px;font-size:13px;line-height:1.55;max-width:580px}.empty{padding:22px 10px;text-align:center;color:#bbb}.undo{color:#9acbff}.row:focus-visible,button:focus-visible{outline:2px solid #9acbff}
+@media(max-width:550px){.stage{padding:22px 7px}.app{border-radius:16px}nav button{padding:8px;font-size:12px}nav svg,.row time,.row>.tag,.side .count,footer kbd,.board .row .dot{display:none}aside{width:110px;padding:10px 3px}.side{padding:0 4px;gap:4px;font-size:12px}.side.child{padding-left:12px}.label{margin-left:4px}.search{margin:10px 6px 5px}.row{gap:4px;padding:9px 4px}.row b{font-size:13px}.list{padding:0 4px}.cols{padding:6px;gap:5px}.col .bar{padding:3px}.col .row{gap:0}.col .row b{white-space:normal;line-height:16px}.col .row small{font-size:10px}.col .row .move{width:19px}.board .body{height:430px}header,footer{padding:0 9px}.split button{padding:7px}.tabs button{padding:7px 3px}.tabs .count{display:none}.row small{font-size:11px}footer{font-size:11px}}
+.choose{font-size:12px;color:#c0c6d6;padding:6px}.check{flex:none;width:15px;height:15px;border:1px solid #ffffff50;border-radius:50%;display:grid;place-items:center;font-size:10px}.selected .check{background:#4787ed}.undo:disabled{opacity:.45} @media(max-width:390px){.logo{display:none}header{gap:4px}header strong{font-size:15px}.choose{padding:3px}}@media(max-width:330px){header strong{display:none}}
+.stage{display:block;padding:0;min-height:0;background:linear-gradient(165deg,#77747c,#d7b6a2 37%,#ffc492 55%,#74586a);isolation:isolate}
+.land{filter:saturate(.48);opacity:.94}
+.app{width:100%;height:605px;box-shadow:none;background:none;border:0;border-radius:0;touch-action:pan-y;overscroll-behavior-x:contain;user-select:none;--w:min(398px,70%);--distance:min(422px,74%)}
+.card{position:absolute;left:calc((100% - var(--w))/2);top:34px;width:var(--w);height:481px;border-radius:26px;overflow:hidden;display:flex;flex-direction:column;box-shadow:inset 0 1px 0 #ffffff35,0 16px 38px #19131f40,0 2px 6px #100f1829;background:linear-gradient(155deg,#38393baa,#1d1e22cf),#18191d62;backdrop-filter:blur(32px) saturate(125%);-webkit-backdrop-filter:blur(32px) saturate(125%);border:1px solid #ffffff47;will-change:transform;cursor:grab}
+.card[data-page="2"]{background:linear-gradient(150deg,#604839aa,#302729d4),#23181778}
+.card[data-page="0"]{background:linear-gradient(155deg,#5450549e,#242127d4),#19191e62}
+.card header{height:61px;border:0;gap:10px;padding:5px 18px 0;flex:none}
+.card strong{font-size:21px;letter-spacing:-.04em}
+.card header .tag{background:#ffffff14;padding:8px;border-radius:12px}
+.card header .tag svg{width:19px;height:19px}
+.card .count{display:inline;color:#ffffffba;font-size:13px}
+.card .search{margin:0 15px 7px;background:#100e142e;color:#e3dee0}
+.card .search input::placeholder{color:#d8d5d6}
+.card .bar{flex:none;padding:0 14px 7px;gap:6px;min-height:37px;scrollbar-width:none}
+.card .bar button{font-size:12px;padding:6px 9px;background:#ffffff0b}
+.card .bar button.on{background:#ffffff24}
+.card .bar b{font-weight:500}
+.card .bar svg{width:14px}
+.card .row{padding:9px 10px;gap:9px}
+.card .row.selected{background:#ffffff18}
+.card .row b{font-size:14px}
+.card small,.card time,.choose,.card footer,.card .move{color:#ffffffae}
+.card .list{padding:0 10px;scrollbar-width:none}
+.card footer{height:57px;flex:none;background:#18161b33;padding:0 15px}
+.card .split{color:#fff}
+.card .split button{padding:8px}
+.card .split button+button{padding:8px 6px}
+.card .choose{font-size:13px}
+.sidecard{cursor:pointer}
+.sidecard>*{pointer-events:none}
+.sidecard .list,.sidecard .bar,.sidecard footer,.sidecard .search{opacity:.52}
+.sidecard header{padding:5px 13px 0}
+.sidecard strong{font-size:17px}
+.sidecard.left header{justify-content:flex-end}
+.sidecard.left .row{flex-direction:row-reverse}
+.sidecard.left .row b,.sidecard.left .row small{justify-content:flex-end;text-align:right}
+.sidecard .move,.sidecard time,.sidecard .choose,.sidecard .count{display:none}
+.pager{position:absolute;bottom:26px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;padding:5px;border-radius:30px;background:#19191d9e;backdrop-filter:blur(20px);border:1px solid #ffffff2e;box-shadow:0 4px 15px #16111f26}
+.pager button{height:32px;padding:0 12px;border-radius:20px;font-size:13px;color:#ffffffbd}
+.pager button.active{background:#ffffff24;color:#fff;font-weight:600;box-shadow:inset 0 1px #ffffff18}
+.pager button:first-child,.pager button:last-child{padding:0 6px}
+.pager svg{width:15px}
+.pager button:last-child svg{transform:rotate(180deg)}
+.sheet{z-index:10}
+@media(max-width:550px){.app{--w:82%;--distance:85%}.card .row{padding:9px 6px}.card header{padding:4px 12px 0}.card .bar{padding-left:9px}.card footer{padding:0 10px}.pager button{font-size:12px;padding:0 7px}.sidecard.left header{flex-direction:row-reverse;justify-content:flex-start}.card .bar button{padding:6px}.card .row b{font-size:13px}}
+@media(max-width:360px){.card .count,.card .split svg:first-child:not(:only-child){display:none}.pager{gap:0}.card strong{font-size:18px}}
+@media(prefers-reduced-motion:reduce){.card{will-change:auto}}
+.app{height:640px;--w:min(398px,72%)}
+.card{top:48px;height:492px}
+.app.single .card{top:74px}
+.app.single .sidecard,.app.single .pager{visibility:hidden}
+.app.single .card:not(.sidecard){transform:scale(1.16)}
+.app.single{touch-action:auto}
+.card:not(.sidecard){cursor:default}
+.card header.top{justify-content:space-between;padding:0 15px;height:56px;gap:4px;border-bottom:1px solid #ffffff13}
+.top .space{padding:7px 10px;font-size:13px;font-weight:600;background:#ffffff11;border:1px solid #ffffff1a;border-radius:20px;gap:6px;color:#fff}
+.top .space:hover,.top .space.out{background:#ffffff24}
+.top .space svg{width:16px}
+.top .space kbd{font-weight:500;letter-spacing:1px;background:none;padding:0;color:#ddd7d2}
+.top .end{width:74px;display:flex;align-items:center}
+.top .end:last-child{justify-content:flex-end}
+.top .end button{padding:6px;font-size:12px;color:#e3e1df}
+.top .end button:hover{color:white}
+.top+.search{margin-top:11px}
+.card .paper{display:flex;flex-direction:column;flex:1;min-height:0;padding:21px 23px 10px;gap:13px}
+.paper .meta{font-size:12px;display:flex;gap:6px;align-items:center;color:#ffffffab}
+.paper .meta svg{width:14px}
+.paper textarea{width:100%;resize:none;padding:0;scrollbar-width:thin;scrollbar-color:#ffffff30 transparent;user-select:text;caret-color:#ffcd83}
+.paper .title{font:650 23px/1.17 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;letter-spacing:-.035em;field-sizing:content;min-height:29px;max-height:82px}
+.paper .writing{flex:1;font-size:15px;line-height:1.55;color:#f8f6f1;letter-spacing:-.012em}
+.paper textarea::placeholder{color:#fffa}
+.card footer.editorfoot{height:48px;background:#1a17191a;padding:0 18px;font-size:12px}
+.editorfoot button{color:#f3e7d9}
+.sidecard .paper{opacity:.68}
+.sidecard .paper textarea{overflow:hidden}
+.app:not(.single) .card:not(.sidecard) .paper{cursor:zoom-in}
+.app:not(.single) .paper>*{pointer-events:none}
+.app:not(.single) .card:not(.sidecard) .paper:active{opacity:.92}
+.app:not(.single) .card:not(.sidecard) header{cursor:grab}
+.pager{bottom:30px}
+.tip{font-size:13px;max-width:640px}
+@media(max-width:550px){.app{--w:82%}.card header.top{padding:0 9px}.top .space kbd{display:none}.top .end{width:57px}.card .paper{padding:18px 16px 8px}.paper .writing{font-size:14px}.top .space{padding:6px 8px}.top .end button{gap:4px;padding:4px}.card footer.editorfoot{padding:0 10px}.top .space svg{width:14px}}
+@media(max-width:360px){.top .end{width:43px}.top .end button svg:not(:only-child){display:none}.card header.top{padding:0 5px}}
+</style>
+<main><div class="stage">
+<svg class="land" viewBox="0 0 800 560" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="ridge" x2="0.8" y2="1"><stop stop-color="#81769a"/><stop offset="1" stop-color="#363e6b"/></linearGradient><filter id="grain"><feTurbulence baseFrequency=".7" numOctaves="3" stitchTiles="stitch"/></filter></defs>
+<path fill="#bb8997" d="M0 267Q130 215 240 284T510 260T800 181V560H0"/>
+<path fill="url(#ridge)" d="M0 195C120 227 169 322 335 317S650 176 800 240V560H0"/>
+<path fill="#434673" d="M0 350C153 348 185 278 360 351S633 343 800 286V560H0"/>
+<path fill="#303862" d="M0 319C160 361 242 499 476 428S720 362 800 377V560H0"/>
+<path fill="#202c51" d="M0 457Q152 372 347 469T800 405V560H0"/>
+<path fill="#141e3b" d="M0 499Q121 437 281 510T800 483V560H0"/>
+<rect width="100%" height="100%" filter="url(#grain)" opacity=".085"/></svg>
+<div class="app"></div></div><div class="tip">Swipe or press ← → to switch. Drag notes onto Personal or Prompts to move them.</div></main>
+<script>
+const $=s=>document.querySelector(s),app=$('.app'),icons={
+side:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M10 4v16',
+tabs:'M3 5h18M3 12h18M3 19h12',board:'M3 4h7v16H3zM14 4h7v16h-7z',
+note:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M3 9h18M7 13h9M7 17h6',
+folder:'M2 7q0-2 2-2h6l2 2h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z',
+all:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+person:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 20c0-8 16-8 16 0z',
+spark:'M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2v6m-3-3h6',
+search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+plus:'M5 12h14M12 5v14',down:'M6 9l6 6 6-6',move:'M10 6H5q-2 0-2 2v10q0 2 2 2h13q2 0 2-2v-5M10 14L21 3M13 3h8v8',back:'M10 5l-7 7 7 7M3 12h18',pin:'M8 3h8l-1 7 4 4H5l4-4zM12 14v7'}
+const I=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>',esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
+let mode=0,scope=1,q='',undo=null,selected=0
+let picking=false,picked=new Set()
+function togglePick(){picking=!picking;picked.clear();draw()}
+function pick(id){if(!picking)return edit(id);let areas=[...document.querySelectorAll('.list')],offsets=areas.map(a=>a.scrollTop);if(picked.has(id))picked.delete(id);else picked.add(id);draw();document.querySelectorAll('.list').forEach((a,i)=>a.scrollTop=offsets[i])}
+let folders=[['All Notes',0,'#c7c9d4','all'],['Personal',1,'#e5e3dd','person'],['Prompts',2,'#ffc69a','spark'],['Work',1],['Ideas',1],['Writing',2],['Design',2]]
+let notes=[
+['review@mealplan.club',2,'Now','MealPlanClub review account'],
+['Weekend packing list',1,'12m','Camera, charger, walking shoes'],
+['MealPlanClub launch',3,'36m','Review the onboarding flow and launch email.'],
+['I don’t think I can keep this a secret for…',5,'5h','Draft three alternative opening lines.'],
+['Plan once. Spend less. Eat better.',5,'6h','Write a short landing page introduction.'],
+['Notes switcher sketches',4,'7h','Make returning to Personal a single click.'],
+['Weekly planning',1,'Yesterday','Pick three things to finish this week.'],
+['App icon directions',6,'Yesterday','Explore warm gradients and soft shadows.'],
+['Groceries',1,'Mon','Lemons, basil, pasta'],
+['Release checklist',3,'Mon','Check release notes and screenshots.'],
+['Summarize customer feedback',2,'Tue','Group recurring requests by theme.'],
+['Travel ideas',4,'Wed','Porto, Lisbon, Madrid']
+]
+const root=id=>folders[id][1],name=id=>esc(folders[id][0]),color=id=>folders[root(id)][2],path=id=>(id!==root(id)?name(root(id))+' › ':'')+name(id),tag=id=>'<span class="tag" style="--c:'+color(id)+'">'+I(folders[id][3]||'folder')+'</span>'
+const children=id=>folders.map((_,i)=>i).filter(i=>root(i)===id&&i!==id),inside=(n,id)=>!id||n[1]===id||root(n[1])===id
+function target(id,cls='side',count=true){return `<button data-to="${id}" style="--c:${color(id)}" class="${cls} ${scope===id?'on':''} ${id!==root(id)?'child':''}" onclick="go(${id})">${tag(id)}<b>${name(id)}</b>${count?'<span class="count">'+notes.filter(n=>inside(n,id)).length+'</span>':''}</button>`}
+
+function row(n){let id=notes.indexOf(n);return `<div class="row ${(picking?picked.has(id):selected===id)?'selected':''}" draggable="true" tabindex="0" role="button" onkeydown="if(event.key==='Enter'&&event.target===this)pick(${id})" onclick="pick(${id})" ondragstart="event.dataTransfer.setData('text/plain','note:${id}');event.dataTransfer.effectAllowed='move'" style="--c:${color(n[1])}">${picking?'<span class="check">'+(picked.has(id)?'✓':'')+'</span>':'<span class="dot"></span>'}<div class="grow"><b>${esc(n[0]||'Untitled')}</b><small><span class="path">${mode===2?name(n[1]):path(n[1])}</span>${mode===2?' · '+n[2]:''}</small></div>${mode!==2?'<time>'+n[2]+'</time>':''}<button class="move" title="Move note…" onclick="event.stopPropagation();moveMenu(${id})">${I('move')}</button></div>`}
+const add=id=>`<button title="New folder" onclick="newFolder(${id||1})">${I('plus')}</button>`
+function bar(id){return '<div class="bar">'+children(id).map(i=>target(i,'',false)).join('')+add(id)+'</div>'}
+let offset=0,gesture=null,ignoreClick=false,wheelTimer,lastWheel=0,locked=false
+const pages=()=>[...document.querySelectorAll('.card')]
+const step=()=>$('.card').offsetWidth+2
+function pose(x){let a=Math.min(1,Math.abs(x));return 'translate3d('+x*step()+'px,'+a*9+'px,0) scale('+(1-.065*a)+') rotate('+(Math.max(-1,Math.min(x,1))*2.4)+'deg)'}
+function position(delta=0,from=null){
+ offset=delta
+ for(let el of pages()){
+ let x=+el.dataset.pos+delta/step()
+ let dest=pose(x)
+ el.style.transform=!zoomed&&x===0?'':dest
+ if(from!==null&&!matchMedia('(prefers-reduced-motion: reduce)').matches)el.animate([{transform:pose(x+from)},{transform:dest}],{duration:320,easing:'cubic-bezier(.2,.8,.25,1)'})
+ }
+}
+let zoomed=false,writing=true,origin=1
+const opened=[notes[2],notes[5],notes[4]], views=[0,1,2].map(id=>({scope:id,q:'',scroll:0})), cursors=new Map()
+notes[5][0]='Notes on the switcher'
+notes[5][3]='Keep the note in place when I switch spaces. I want to see where I’m going without losing my train of thought.\n\nThings to try\n\n01   Zoom out from the note itself.\n02   Let the next space peek in at the edge.\n03   Give each space its own glass tint.\n\nWhat if the same gesture worked from the whole notes list?'
+notes[4][3]='Write three openings for the MealPlanClub landing page.\n\nStart with that familiar moment at 6 pm when nobody knows what to make for dinner.\n\nKeep it conversational. End with one concrete benefit and a short invitation to try a weekly plan.'
+notes[2][3]='Before launch\n\n•  Check the welcome email on mobile\n•  Review the first week of recipes\n•  Record the grocery list walkthrough\n\nAsk the beta group which part of planning saved them the most time.'
+icons.spaces='M6 4h12v16H6zM2 7v10M22 7v10'
+function activeNote(i){if(!opened[i]||!inside(opened[i],i))opened[i]=notes.find(n=>inside(n,i));return opened[i]}
+function remember(){
+ const i=root(scope),area=$('#results')
+ views[i]={scope,q,scroll:area?.scrollTop??views[i].scroll}
+ const paper=$('.card:not(.sidecard) .paper')
+ if(!paper||zoomed)return
+ const body=paper.querySelector('.writing'),field=paper.querySelector('.title')===document.activeElement?paper.querySelector('.title'):body
+ if(!paper.contains(document.activeElement)&&cursors.has(opened[i]))return
+ if(body)cursors.set(opened[i],{title:body!==field,start:field.selectionStart,end:field.selectionEnd,scroll:body.scrollTop})
+}
+function restore(){
+ const n=opened[root(scope)],c=cursors.get(n),body=$('.card:not(.sidecard) .writing')
+ if(!body)return
+ body.scrollTop=c?.scroll||0
+ if(zoomed)return
+ const field=c?.title?$('.card:not(.sidecard) .title'):body
+ field.focus({preventScroll:true});field.setSelectionRange(c?.start||0,c?.end||0)
+ body.scrollTop=c?.scroll||0
+}
+function zoom(cancel=false){
+ if(!zoomed||!writing)remember();clearTimeout(wheelTimer);gesture=null
+ if(!zoomed)origin=root(scope)
+ else if(cancel){scope=views[origin].scope;q=views[origin].q}
+ zoomed=!zoomed;draw()
+ if(matchMedia('(prefers-reduced-motion: reduce)').matches)return
+ const motion={duration:330,easing:'cubic-bezier(.2,.8,.2,1)',direction:zoomed?'normal':'reverse'}
+ const center=$('.card:not(.sidecard)')
+ center.animate([{transform:'translateY(26px) scale(1.16)',top:'48px'},{transform:'translateY(0) scale(1)',top:'48px'}],motion)
+ for(let el of document.querySelectorAll('.sidecard,.pager')){
+ const side=+el.dataset.pos,rest=getComputedStyle(el).transform
+ el.animate([{visibility:'visible',transform:(side?'translateX('+Math.sign(side)*130+'px) ':'translateY(20px) ')+rest,opacity:0},{visibility:'visible',transform:rest,opacity:1}],motion)
+ }
+}
+function go(id){
+ remember()
+ let change=root(id)-root(scope);if(change>1)change=-1;if(change< -1)change=1
+ let from=change+offset/step()
+ scope=id;q='';views[root(id)]={scope,q,scroll:0};draw()
+ if(zoomed&&from)position(0,from)
+}
+function jump(i){
+ if(i===root(scope)){if(zoomed)zoom();return}
+ remember();let change=i-root(scope);if(change>1)change=-1;if(change< -1)change=1
+ let from=change+offset/step()
+ scope=views[i].scope;q=views[i].q;draw();if(zoomed)position(0,from)
+}
+function turn(dir){jump((root(scope)+3+dir)%3)}
+function switchView(){remember();writing=!writing;picking=false;picked.clear();draw()}
+function edit(id,to=1){
+ remember();let n=notes[id]
+ if(id<0){n=['',to,'Now',''];notes.unshift(n);scope=to;q='';views[root(to)]={scope,q,scroll:0};cursors.set(n,{title:true,start:0,end:0,scroll:0})}
+ else if(!inside(n,root(scope))){scope=n[1];q=''}
+ opened[root(scope)]=n;selected=notes.indexOf(n);writing=true;picking=false;picked.clear()
+ if(zoomed)zoom();else draw()
+}
+function updateNote(el,k){
+ let n=opened[root(scope)];n[k]=el.value;n[2]='Now'
+ const count=$('.card:not(.sidecard) .words')
+ if(count)count.textContent=words(n)
+}
+function words(n){const k=n[3].trim().split(/\s+/).filter(Boolean).length;return k+' word'+(k===1?'':'s')}
+function paper(i,other){
+ const n=activeNote(i)
+ if(!n)return '<div class="empty">No notes yet</div><button onclick="edit(-1,'+i+')">Create a note</button>'
+ return `<div class="paper" ${other?'inert':zoomed?'onclick="zoom()"':''}>
+ <div class="meta">${tag(n[1])}<span class="path">${path(n[1])}</span> · ${n[2]}</div>
+ <textarea rows="1" class="title" aria-label="Note title" placeholder="Untitled" ${zoomed?'inert':''} oninput="updateNote(this,0)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.nextElementSibling.focus()}">${esc(n[0])}</textarea>
+ <textarea class="writing" aria-label="Note body" placeholder="Start writing…" ${zoomed?'inert':''} oninput="updateNote(this,3)">${esc(n[3])}</textarea></div>
+ <footer class="editorfoot" ${other?'inert':''}><span class="words grow">${words(n)}</span>${zoomed?'<button onclick="zoom()">Open note <kbd>↵</kbd></button>':'<button onclick="moveMenu('+notes.indexOf(n)+')">'+I('move')+' Move</button>'}</footer>`
+}
+function toolbar(i,other){
+ if(other)return '<header inert>'+tag(i)+'<strong>'+name(i)+'</strong></header>'
+ return `<header class="top"><div class="end"><button onclick="switchView()" title="${writing?'Notes overview':'Resume note'}">${I(writing?'tabs':'note')}${writing?'Notes':'Editor'}</button></div>
+ <button class="space ${zoomed?'out':''}" aria-expanded="${zoomed}" title="Switch spaces (Control + S)" onclick="zoom()">${I('spaces')}${name(i)} <kbd>⌃S</kbd></button>
+ <div class="end">${writing?'<button title="New in Personal" onclick="edit(-1)">'+I('plus')+'</button><button title="New note elsewhere" onclick="destinations(-1)">'+I('down')+'</button>':'<button onclick="togglePick()">'+(picking?'Done':'Select')+'</button>'}</div></header>`
+}
+function draw(){
+ let current=root(scope)
+ selected=notes.indexOf(activeNote(current))
+ app.classList.toggle('single',!zoomed)
+ $('.tip').textContent=zoomed?'Swipe or press ← → to browse. Return opens the space. Esc goes back.':'Click the space name or press Control + S to zoom out from the editor or notes list.'
+ app.innerHTML=[-2,-1,0,1,2].map(pos=>{
+ let i=(current+pos+3)%3
+ let other=pos!==0
+ let tools=picking?`<span class="grow">${picked.size} selected</span><button class="undo" ${picked.size?'':'disabled'} onclick="destinations([...picked][0])">Move selected…</button>`:undo?`<span class="path grow">Moved to ${path(undo.to)}</span><button class="undo" onclick="undo.changes.forEach(([n,from])=>n[1]=from);undo=null;draw()">Undo</button>`:`<button onclick="newFolder(${i||1})">${I('folder')} New folder</button><div class="grow"></div><div class="split"><button onclick="edit(-1)">${I('plus')} New in Personal</button><button onclick="destinations(-1)" title="New note elsewhere">${I('down')}</button></div>`
+ return `<section class="card ${other?'sidecard':''} ${pos<0?'left':''}" data-pos="${pos}" data-page="${i}" ${other?'aria-hidden="true" onclick="jump('+i+')" data-to="'+i+'"':''}>
+ ${toolbar(i,other)}
+ ${writing?paper(i,other):` <div class="search" ${other?'inert':''}>${I('search')}<input type="search" aria-label="Search all notes" placeholder="Search all notes" value="${other?'':esc(q)}" oninput="q=this.value;results()"><kbd>⌘ F</kbd></div>
+ <div class="bar" ${other?'inert':''}>${i?`<button class="${scope===i||other?'on':''}" data-to="${i}" onclick="go(${i})">All</button>`+children(i).map(f=>target(f,'',false)).join('')+add(i):[1,2].map(f=>target(f,'',false)).join('')}</div>
+ <div class="list" ${other?'inert':'id="results"'}>${other?notes.filter(n=>inside(n,i)).slice(0,6).map(row).join(''):''}</div>
+ <footer ${other?'inert':''}>${tools}</footer>`}</section>`
+ }).join('')+`<div class="pager"><button title="Previous space (←)" onclick="turn(-1)">${I('back')}</button>${[0,1,2].map(i=>`<button data-to="${i}" class="${i===current?'active':''}" aria-pressed="${i===current}" onclick="jump(${i})">${name(i)}</button>`).join('')}<button title="Next space (→)" onclick="turn(1)">${I('back')}</button></div>`
+ if(!writing){results();$('#results').scrollTop=views[current].scroll}
+ position();if(writing)restore()
+}
+function results(){
+ let a=notes.filter(n=>q.trim()?[n[0],n[3],folders[n[1]][0]].join(' ').toLowerCase().includes(q.trim().toLowerCase()):inside(n,scope))
+ $('#results').innerHTML=(q?'<div class="label">Results in all spaces</div>':'')+(a.map(row).join('')||'<div class="empty">'+(q?'No matching notes':'No notes here yet')+'</div>')
+}
+app.addEventListener('pointerdown',e=>{if(!zoomed&&writing&&e.target.closest('button'))remember()},true)
+app.addEventListener('click',e=>{if(ignoreClick){e.preventDefault();e.stopImmediatePropagation()}},true)
+app.onpointerdown=e=>{
+ ignoreClick=false
+ if(!zoomed||e.button||!e.isPrimary||$('.sheet')||e.target.closest('button,input,.bar')||e.pointerType==='mouse'&&e.target.closest('.row'))return
+ gesture={x:e.clientX,y:e.clientY,id:e.pointerId,t:performance.now()}
+}
+app.onpointermove=e=>{
+ if(!gesture||gesture.id!==e.pointerId)return
+ let dx=e.clientX-gesture.x,dy=e.clientY-gesture.y
+ if(!gesture.active){
+ if(Math.max(Math.abs(dx),Math.abs(dy))<7)return
+ if(Math.abs(dy)>Math.abs(dx)){gesture=null;return}
+ gesture.active=true;app.setPointerCapture(e.pointerId);ignoreClick=true
+ pages().forEach(c=>c.getAnimations().forEach(a=>a.cancel()))
+ }
+ position(Math.max(-step(),Math.min(step(),dx)))
+}
+function settle(fast=false){if(Math.abs(offset)>(fast?24:step()*.17))turn(offset<0?1:-1);else position(0,offset/step())}
+app.onpointerup=e=>{if(gesture?.active)settle(performance.now()-gesture.t<260);gesture=null;setTimeout(()=>ignoreClick=false,50)}
+app.onpointercancel=()=>{if(gesture?.active)position(0,offset/step());gesture=null;ignoreClick=false}
+app.addEventListener('wheel',e=>{
+ if(!zoomed||$('.sheet')||gesture||e.ctrlKey||e.target.closest('.bar')&&e.target.closest('.bar').scrollWidth>e.target.closest('.bar').clientWidth)return
+ let dx=e.shiftKey&&!e.deltaX?e.deltaY:e.deltaX
+ if(!dx||!e.shiftKey&&Math.abs(dx)<Math.abs(e.deltaY))return
+ e.preventDefault()
+ let now=performance.now();if(now-lastWheel>160)locked=false;lastWheel=now
+ if(locked)return
+ clearTimeout(wheelTimer)
+ position(offset-Math.max(-step(),Math.min(step(),dx*(e.deltaMode?16:1))))
+ if(Math.abs(offset)>step()*.26){locked=true;settle()}else wheelTimer=setTimeout(()=>settle(),115)
+},{passive:false})
+window.addEventListener('resize',()=>position())
+document.onkeydown=e=>{
+ if($('.sheet')){if(e.key==='Escape')draw();return}
+ if(e.ctrlKey&&(e.code==='KeyS'||e.key.toLowerCase()==='s')){e.preventDefault();if(!e.repeat)zoom();return}
+ if(e.key==='Escape'){if(zoomed)zoom(true);else if(picking)togglePick();else if(writing)switchView();else go(root(scope));return}
+ if(e.metaKey||e.ctrlKey){if(['0','1','2','f'].includes(e.key)){e.preventDefault();if(e.key==='f'){if(writing)switchView();$('.card:not(.sidecard) .search input').focus()}else jump(+e.key)}return}
+ if(!zoomed||e.target.matches?.('input,textarea,select')||e.altKey)return
+ if(e.key==='Enter'&&!e.target.closest?.('button,.row')){e.preventDefault();zoom();return}
+ if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();turn(e.key==='ArrowRight'?1:-1)}
+}
+function sheet(html){app.insertAdjacentHTML('beforeend','<div class="sheet" onclick="if(event.target===this)this.remove()"><div class="box">'+html+'</div></div>')}
+function destinations(id){sheet('<h3>'+(id<0?'New note in…':'Move to…')+'</h3>'+[1,...children(1),2,...children(2)].map(i=>`<button class="side ${i!==root(i)?'child':''}" onclick="${id<0?'edit(-1,'+i+')':'move('+id+','+i+')'}">${tag(i)}${name(i)}${picked.size<2&&notes[id]?.[1]===i?' ✓':''}</button>`).join('')+'<button class="side" onclick="draw()">Cancel</button>')}
+function moveMenu(id){remember();destinations(id)}
+function move(id,to){let n=notes[id];if(!n||!to)return;let changes=(picked.has(id)?[...picked]:[id]).map(i=>notes[i]).filter(x=>x[1]!==to).map(x=>[x,x[1]]);if(changes.length){undo={changes,to};changes.forEach(([x])=>x[1]=to)}picked.clear();picking=false;if(writing&&changes.length){scope=to;opened[root(to)]=n;q=''}draw()}
+function actions(label){return '<div class="line"><div class="grow"></div><button type="button" onclick="draw()">Cancel</button><button class="primary">'+label+'</button></div>'}
+function newFolder(parent){sheet(`<form><h3>New folder</h3><select aria-label="Parent space"><option value="1">Personal</option><option value="2">Prompts</option></select><input required pattern=".*\\S.*" maxlength="28" placeholder="Folder name">${actions('Create')}</form>`);$('select').value=parent;$('.box input').focus();$('form').onsubmit=e=>{e.preventDefault();folders.push([$('.box input').value.trim(),+$('select').value]);go(folders.length-1)}}
+function clearHot(){document.querySelectorAll('.hot').forEach(el=>el.classList.remove('hot'))}
+app.ondragover=e=>{let t=e.target.closest('[data-to]');clearHot();if(+t?.dataset.to){e.preventDefault();t.classList.add('hot')}}
+app.ondragleave=e=>{if(!app.contains(e.relatedTarget))clearHot()}
+app.ondragend=clearHot
+app.ondrop=e=>{e.preventDefault();clearHot();let m=/^note:(\d+)$/.exec(e.dataTransfer.getData('text/plain')),t=e.target.closest('[data-to]');if(m&&t)move(+m[1],+t.dataset.to)}
+draw()
+</script></html>

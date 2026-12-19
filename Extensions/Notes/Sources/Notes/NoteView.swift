@@ -13,21 +13,31 @@ struct NoteRootView: View {
     let state: NoteWindowState
 
     var body: some View {
+        let browsing = controller.deck.selection != nil
         ZStack(alignment: .topLeading) {
-            NoteSurface(state: state)
-            EditorLayer(controller: controller, state: state)
-            NoteHeader(controller: controller, state: state)
-            CharacterCount(controller: controller, state: state)
-            ResizeGrip(controller: controller)
-            BucketLayer(controller: controller, state: state)
-            SwitcherLayer(controller: controller, state: state)
-            LandingLayer(state: state)
-            MentionPopover(state: state, controller: controller)
+            ZStack(alignment: .topLeading) {
+                NoteSurface(state: state)
+                    .overlay(noteShape.fill(controller.deck.tint(controller.displayedSpace).opacity(0.10)))
+                EditorLayer(controller: controller, state: state)
+                NoteHeader(controller: controller, state: state)
+                CharacterCount(controller: controller, state: state)
+                ResizeGrip(controller: controller)
+                BucketLayer(controller: controller, state: state)
+                SwitcherLayer(controller: controller, state: state)
+                LandingLayer(state: state)
+                MentionPopover(state: state, controller: controller)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .coordinateSpace(name: noteSpace)
+            .clipShape(noteShape)
+            .background { NoteShadow() }
+            .opacity(browsing ? 0 : 1)
+            .allowsHitTesting(!browsing)
+            if browsing {
+                SpaceDeckView(controller: controller, deck: controller.deck, list: state.showsSwitcher)
+                    .transition(NoteMotion.reduced ? .opacity : .scale(scale: 1.22).combined(with: .opacity))
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .coordinateSpace(name: noteSpace)
-        .clipShape(noteShape)
-        .background { NoteShadow() }
         .padding(NoteGeometry.margin)
     }
 }
@@ -128,35 +138,31 @@ private struct NoteHeader: View {
         let chrome = state.isHovered || state.receded
         ZStack {
             MoveArea(controller: controller)
-            NoteTitle(controller: controller)
-                .allowsHitTesting(false)
-                .padding(.horizontal, 96)
             HStack(spacing: 0) {
                 CloseButton { controller.close() }
                     .opacity(chrome ? 1 : 0)
                     .scaleEffect(chrome ? 1 : 0.8)
-                Spacer(minLength: 0)
+                    .padding(.trailing, 22)
+                Spacer(minLength: 4)
+                Button { controller.toggleSpaces() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "rectangle.stack").font(.system(size: 11))
+                        Text(state.flashLabel ?? controller.deck.name(controller.displayedSpace))
+                            .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    }
+                    .foregroundStyle(.white.opacity(0.84))
+                    .padding(.horizontal, 9).frame(height: 24)
+                    .background(.white.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(PressStyle())
+                .help("Switch spaces (⌃S)")
+                Spacer(minLength: 4)
                 Toolbar(controller: controller, state: state, isVisible: chrome)
             }
             .padding(.horizontal, 9)
         }
         .frame(height: NoteGeometry.header)
         .animation(NoteMotion.hover, value: chrome)
-    }
-}
-
-private struct NoteTitle: View {
-    let controller: NoteController
-
-    var body: some View {
-        let flash = controller.state.flashLabel
-        Text(flash ?? controller.note.displayTitle)
-            .foregroundStyle(flash == nil ? .white.opacity(0.42) : noteAccent.opacity(0.9))
-            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .contentTransition(.opacity)
-            .animation(NoteMotion.content, value: controller.note.id)
     }
 }
 
@@ -199,7 +205,16 @@ private struct Toolbar: View {
                 controller.toggleSwitcher()
             }
             .opacity(isVisible ? 1 : 0)
-            ToolbarButton(symbol: "plus", isOn: false, help: "New floating note (⇧⌘N)") { controller.newFloatingNote() }
+            ToolbarButton(symbol: "plus", isOn: false, help: "New in \(controller.deck.name(.space(controller.switcher.library.homeSpaceID))) (⇧⌘N)") {
+                controller.newFloatingNote()
+            }
+                .contextMenu {
+                    ForEach(controller.switcher.library.orderedSpaces) { space in
+                        Button("New in \(controller.switcher.library.path(of: space))") {
+                            controller.newFloatingNote(in: space.id)
+                        }
+                    }
+                }
                 .background {
                     GeometryReader { proxy in
                         Color.clear.onAppear {

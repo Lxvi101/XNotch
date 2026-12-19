@@ -77,6 +77,7 @@ final class NoteWindowState {
 /// A borderless panel that floats without activating XNotch, yet takes the
 /// keyboard: typing goes to the note while the frontmost app stays frontmost.
 final class NotePanel: NSPanel {
+    var onScroll: ((NSEvent) -> Bool)?
     var onKeyDown: ((NSEvent) -> Bool)?
     var onKeyChange: ((Bool) -> Void)?
 
@@ -99,6 +100,7 @@ final class NotePanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel, onScroll?(event) == true { return }
         if event.type == .keyDown, onKeyDown?(event) == true { return }
         super.sendEvent(event)
     }
@@ -121,6 +123,8 @@ final class NoteController: NSObject {
     let panel = NotePanel()
     let state: NoteWindowState
     let editor = MarkdownEditor()
+    let deck: SpaceDeck
+    private var readingPositions: [UUID: (selection: NSRange, origin: CGPoint)] = [:]
     let switcher: SwitcherModel
     private unowned let library: NoteLibrary
     private(set) var isClosing = false
@@ -132,6 +136,7 @@ final class NoteController: NSObject {
     init(note: Note, library: NoteLibrary) {
         state = NoteWindowState(note: note)
         self.library = library
+        deck = SpaceDeck(library: library)
         switcher = SwitcherModel(library: library)
         super.init()
         switcher.commandSource = { [weak self] in self?.commands() ?? [] }
@@ -145,6 +150,16 @@ final class NoteController: NSObject {
         panel.contentView = dropView
         // Never drawn on the borderless panel; it names the window for VoiceOver and automation.
         panel.title = note.displayTitle
+        panel.onScroll = { [weak self] event in
+            guard let self, self.deck.selection != nil else { return false }
+            let horizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+            if event.momentumPhase.isEmpty {
+                // AppKit may begin or end a swipe with zero deltas on both axes.
+                self.deck.scroll(x: horizontal ? event.scrollingDeltaX : 0, phase: event.phase,
+                                 time: event.timestamp, precise: event.hasPreciseScrollingDeltas)
+            }
+            return horizontal
+        }
         panel.onKeyDown = { [weak self] event in self?.handleKey(event) ?? false }
         panel.onKeyChange = { [weak self] isKey in
             guard let self else { return }
@@ -293,6 +308,8 @@ final class NoteController: NSObject {
 
     /// Changes notes in place: the text goes out of focus and the new note's comes into it.
     func swap(to note: Note) {
+        deck.remember(self.note)
+        readingPositions[self.note.id] = (editor.textView.selectedRange(), editor.scrollView.contentView.bounds.origin)
         library.saveNow()
         withAnimation(.easeIn(duration: NoteMotion.reduced ? 0.08 : 0.1)) { state.isSwapping = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -305,7 +322,20 @@ final class NoteController: NSObject {
                 self.editor.load(note.text)
                 self.library.refreshAttachments(of: note)
                 withAnimation(NoteMotion.content) { self.state.isSwapping = false }
-                self.editor.focus(atEnd: true)
+                if let position = self.readingPositions[note.id] {
+                    let length = (self.editor.textView.string as NSString).length
+                    let start = min(position.selection.location, length)
+                    self.editor.textView.setSelectedRange(NSRange(location: start, length: min(position.selection.length, length - start)))
+                    self.editor.focus(atEnd: false)
+                    if let container = self.editor.textView.textContainer {
+                        self.editor.textView.layoutManager?.ensureLayout(for: container)
+                    }
+                    let clip = self.editor.scrollView.contentView
+                    clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: position.origin, size: clip.bounds.size)).origin)
+                    self.editor.scrollView.reflectScrolledClipView(clip)
+                } else {
+                    self.editor.focus(atEnd: true)
+                }
                 self.flashPosition()
             }
         }
@@ -499,6 +529,39 @@ final class NoteController: NSObject {
         withAnimation(NoteMotion.hover) { state.isHovered = hovered }
     }
 
+    var displayedSpace: SwitcherModel.Scope {
+        deck.page(for: state.showsSwitcher ? switcher.scope : .space(note.spaceID))
+    }
+
+    func toggleSpaces() {
+        guard !isClosing, !state.isSwapping else { return }
+        if deck.selection != nil { finishSpaces(); return }
+        panel.makeKey()
+        state.mention = nil
+        state.showsBucket = false
+        panel.makeFirstResponder(nil)
+        withAnimation(NoteMotion.bloom) { deck.begin(note: note, list: state.showsSwitcher ? switcher : nil) }
+    }
+
+    func finishSpaces(cancel: Bool = false) {
+        guard let page = deck.selection else { return }
+        withAnimation(NoteMotion.content) { deck.finish() }
+        if state.showsSwitcher {
+            if !cancel { deck.apply(page, to: switcher) }
+            return
+        }
+        editor.focus(atEnd: false)
+        guard !cancel else { return }
+        if page == .all {
+            toggleSwitcher()
+            deck.apply(page, to: switcher)
+        } else if let target = deck.preview(page) {
+            library.swap(self, to: target)
+        } else if case .space(let id) = page, library.space(id) != nil {
+            library.newNote(in: self, spaceID: id)
+        }
+    }
+
     // MARK: Bucket and switcher
 
     func toggleBucket() {
@@ -537,11 +600,9 @@ final class NoteController: NSObject {
         }
     }
 
-    /// ⌘↩ in the switcher, or ↩ with nothing to open: a fresh note in the
-    /// space being looked at, titled with the search if there is one.
+    /// Search can seed the title, but browsing does not change the capture destination.
     func newNoteFromSwitcher(query: String) {
-        let spaceID: UUID
-        if case .space(let id) = switcher.scope { spaceID = id } else { spaceID = note.spaceID }
+        let spaceID = library.homeSpaceID
         let title = query.trimmingCharacters(in: .whitespacesAndNewlines)
         withAnimation(NoteMotion.bloom) { state.showsSwitcher = false }
         library.newNote(in: self, spaceID: spaceID, text: title.isEmpty ? "" : "# \(title)\n")
@@ -550,7 +611,7 @@ final class NoteController: NSObject {
     /// A fresh note in this window, as the switcher swaps one in.
     func newNote() {
         closeDrawers()
-        library.newNote(in: self)
+        library.newNote(in: self, spaceID: library.homeSpaceID)
     }
 
     /// The note to the Trash; the window stays and shows the next note in its space.
@@ -560,9 +621,9 @@ final class NoteController: NSObject {
     }
 
     /// A fresh note in a window of its own, beside this one.
-    func newFloatingNote() {
+    func newFloatingNote(in spaceID: UUID? = nil) {
         closeDrawers()
-        library.newNote(beside: self)
+        library.newNote(beside: self, spaceID: spaceID ?? library.homeSpaceID)
     }
 
     private func closeDrawers() {
@@ -604,8 +665,23 @@ final class NoteController: NSObject {
     private func handleKey(_ event: NSEvent) -> Bool {
         // A note on its way out takes nothing more.
         if isClosing { return true }
-        if state.mention != nil, handleMentionKey(event) { return true }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers == .control, event.keyCode == 1 {
+            if !event.isARepeat { toggleSpaces() }
+            return true
+        }
+        if deck.selection != nil {
+            switch event.keyCode {
+            case 53: finishSpaces(cancel: true)
+            case 36, 76: finishSpaces()
+            case 123: deck.step(-1)
+            case 124: deck.step(1)
+            case 48: deck.step(modifiers.contains(.shift) ? -1 : 1)
+            default: return modifiers.contains(.command) ? false : true
+            }
+            return true
+        }
+        if state.mention != nil, handleMentionKey(event) { return true }
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if state.showsSwitcher, switcher.handle(event, open: { [weak self] note, newWindow in
             self?.openFromSwitcher(note, inNewWindow: newWindow)
@@ -1167,6 +1243,8 @@ final class NoteHostingView<Content: View>: NSHostingView<Content> {
     required init(rootView: Content) {
         super.init(rootView: rootView)
         unregisterDraggedTypes()
+        // The enclosing drop view handles files. SwiftUI handles note IDs.
+        registerForDraggedTypes([.string])
     }
 
     @MainActor required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

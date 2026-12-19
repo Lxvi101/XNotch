@@ -287,8 +287,8 @@ private struct SwitcherCard: View {
                     .tint(noteAccent)
                     .padding(.horizontal, 16)
                     .frame(height: 46)
-                if !model.isCommandMode && model.library.spaces.count > 1 {
-                    SpaceStrip(model: model)
+                if !model.isCommandMode {
+                    SpaceStrip(model: model, deck: controller.deck)
                 }
                 Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
             }
@@ -301,7 +301,7 @@ private struct SwitcherCard: View {
                     Button {
                         controller.newNoteFromSwitcher(query: model.query)
                     } label: {
-                        Text(model.query.isEmpty ? "New Note  ↩" : "New Note “\(model.query)”  ↩")
+                        Text("New in \(controller.deck.name(.space(model.library.homeSpaceID)))  ↩")
                             .lineLimit(1)
                             .foregroundStyle(noteAccent.opacity(0.9))
                     }
@@ -339,6 +339,17 @@ private struct SwitcherCard: View {
                                         controller.openFromSwitcher(note, inNewWindow: NSEvent.modifierFlags.contains(.option))
                                     }
                                     .id(note.id)
+                                    .draggable(controller.deck.dragPrefix + note.id.uuidString)
+                                    .contextMenu {
+                                        Menu("Move to") {
+                                            ForEach(model.library.orderedSpaces) { space in
+                                                Button(model.library.path(of: space)) {
+                                                    model.library.move(note, to: space)
+                                                }
+                                                .disabled(space.id == note.spaceID)
+                                            }
+                                        }
+                                    }
                                     .onHover { if $0 { model.selection = index } }
                                 }
                             }
@@ -374,16 +385,21 @@ private struct SwitcherCard: View {
                 .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
         }
         .onAppear {
-            DispatchQueue.main.async { focused = true }
+            DispatchQueue.main.async { focused = controller.deck.selection == nil }
+        }
+        .onChange(of: controller.deck.selection) { _, page in
+            focused = page == nil
         }
     }
 
     private func footer(spaces: Bool, newNote: Bool, canOpen: Bool) -> some View {
         HStack(spacing: 12) {
             if !model.isCommandMode {
-                KeyHint(title: "Actions", keys: [">"])
-                if spaces && model.library.spaces.count > 1 {
-                    KeyHint(title: "Spaces", keys: ["⇥"])
+                if spaces {
+                    KeyHint(title: "Actions", keys: [">"])
+                }
+                if model.library.spaces.count > 1 {
+                    KeyHint(title: "Spaces", keys: ["⌃", "S"])
                         .help("← → or Tab: other spaces. ⌥← ⌥→: move this space. ⌘] ⌘[: put it inside the one to its left, or take it out. F2: rename. ⌥⌘N: new space.")
                 }
             }
@@ -397,7 +413,7 @@ private struct SwitcherCard: View {
                         .help("⌥↩ or ⌥-click: open in a new window")
                 }
                 if newNote {
-                    KeyHint(title: "New Note", keys: ["⌘", "↩"])
+                    KeyHint(title: "New in " + controller.deck.name(.space(model.library.homeSpaceID)), keys: ["⌘", "↩"])
                 }
             }
         }
@@ -599,11 +615,11 @@ private struct CommandRow: View {
 
 // MARK: Spaces
 
-/// The switcher's spaces, as chips under the search field: All, then each
-/// space with its sub-spaces gathered after it. The highlight slides to the
-/// chip in scope; right-click a chip to order, nest or rename it.
+/// The deck owns top-level navigation. A space shows just its folders;
+/// All Notes keeps the top-level shortcuts and their management menus.
 private struct SpaceStrip: View {
     let model: SwitcherModel
+    let deck: SpaceDeck
     @Namespace private var highlight
 
     var body: some View {
@@ -611,31 +627,28 @@ private struct SpaceStrip: View {
         let current = library.space(model.currentSpaceID ?? UUID())
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    ScopeChip(title: "All", count: library.notes.count, isOn: model.scope == .all, isHome: false,
-                              highlight: highlight) { model.setScope(.all) }
-                        .id(SwitcherModel.Scope.all)
-                    ForEach(library.orderedSpaces.filter { $0.parentID == nil }) { space in
-                        let children = library.children(of: space.id)
-                        HStack(spacing: 0) {
-                            chip(for: space, current: current)
-                            ForEach(children) { child in
-                                // Its own slot, so a highlighted neighbour never covers it.
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 7.5, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.25))
-                                    .frame(width: 14)
-                                chip(for: child, current: current)
-                            }
+                HStack(spacing: 5) {
+                    if case .space(let id) = deck.page(for: model.scope), let parent = library.space(id) {
+                        chip(for: parent, current: current, title: "All")
+                        ForEach(library.children(of: id)) { folder in
+                            chip(for: folder, current: current)
                         }
-                        .background {
-                            // A space and its sub-spaces read as one group. The outline sits
-                            // outside the chips, so it adds no space and every gap stays even.
-                            if !children.isEmpty {
-                                Capsule().fill(.white.opacity(0.045))
-                                    .overlay(Capsule().strokeBorder(.white.opacity(0.06)))
-                                    .padding(-3)
+                        Button {
+                            if let folder = askForSpace(in: parent, library: library) {
+                                model.setScope(.space(folder.id))
                             }
+                        } label: {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 12)).frame(width: 26, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .help("New folder in \(parent.name)")
+                    } else {
+                        ScopeChip(title: "All", count: library.notes.count, isOn: true, isHome: false,
+                                  highlight: highlight) { model.setScope(.all) }
+                            .id(SwitcherModel.Scope.all)
+                        ForEach(library.spaces.filter { $0.parentID == nil }) { space in
+                            chip(for: space, current: current)
                         }
                     }
                 }
@@ -661,17 +674,18 @@ private struct SpaceStrip: View {
         }
     }
 
-    private func chip(for space: NoteSpace, current: NoteSpace?) -> some View {
+    private func chip(for space: NoteSpace, current: NoteSpace?, title: String? = nil) -> some View {
         let library = model.library
         let scope = SwitcherModel.Scope.space(space.id)
         let isSub = space.parentID != nil
         // A parent counts its sub-spaces' notes too.
         let count = isSub ? library.notes(in: space.id).count : library.noteCount(inFamily: space.id)
-        return ScopeChip(title: space.name, count: count, isOn: model.scope == scope,
+        return ScopeChip(title: title ?? space.name, count: count, isOn: model.scope == scope,
                          isHome: current?.id == space.id, highlight: highlight) {
             model.setScope(scope)
         }
         .id(scope)
+        .dropDestination(for: String.self) { items, _ in deck.move(items.first ?? "", to: scope) }
         .contextMenu { SpaceMenu(space: space, library: library) }
     }
 }
