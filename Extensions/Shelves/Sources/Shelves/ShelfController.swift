@@ -811,7 +811,7 @@ final class ShelfController: NSObject {
             if extending {
                 if shelf.selection.contains(file.id) { shelf.selection.remove(file.id) } else { shelf.selection.insert(file.id) }
             } else {
-                shelf.selection = shelf.selection == [file.id] ? [] : [file.id]
+                shelf.selection = [file.id]
             }
         }
         QuickLook.shared.follow(current(shelf.targets))

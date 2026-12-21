@@ -25,7 +25,14 @@ final class BackgroundAreaView: NSView {
     private var moveStart: (mouse: CGPoint, origin: CGPoint)?
     private var hasMoved = false
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// AppKit asks before delivering the click that makes an inactive window key.
+    private var firstMouseEvent: Int?
+    private var clickedToFocus = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        firstMouseEvent = event?.eventNumber
+        return true
+    }
 
     override func mouseDown(with event: NSEvent) {
         MainActor.assumeIsolated {
@@ -33,6 +40,8 @@ final class BackgroundAreaView: NSView {
             if event.clickCount == 2, !controller.shelf.isEmpty {
                 return controller.setExpanded(!controller.shelf.isExpanded)
             }
+            clickedToFocus = event.eventNumber == firstMouseEvent
+            firstMouseEvent = nil
             moveStart = (NSEvent.mouseLocation, window.frame.origin)
             hasMoved = false
         }
@@ -60,7 +69,7 @@ final class BackgroundAreaView: NSView {
             guard let controller else { return }
             if hasMoved {
                 controller.endMove()
-            } else if !controller.shelf.selection.isEmpty {
+            } else if !clickedToFocus, !controller.shelf.selection.isEmpty {
                 withAnimation(ShelfMotion.hover) { controller.shelf.selection.removeAll() }
             }
         }

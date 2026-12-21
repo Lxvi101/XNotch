@@ -110,6 +110,7 @@ private struct CompactShelf: View {
     static let stackCenter = CGPoint(x: 90, y: 76)
 
     var body: some View {
+        let singleFile = shelf.entries.count == 1 ? shelf.files.first : nil
         ZStack(alignment: .topLeading) {
             if shelf.isEmpty {
                 Text("Drop files here")
@@ -120,7 +121,12 @@ private struct CompactShelf: View {
             } else {
                 FileStack(shelf: shelf)
                     .frame(width: 112, height: 96)
-                    .overlay(FileItemArea(controller: controller, file: nil))
+                    .background {
+                        if let singleFile, shelf.selection.contains(singleFile.id) {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(selectionFill(shelf))
+                        }
+                    }
+                    .overlay(FileItemArea(controller: controller, file: singleFile))
                     .position(Self.stackCenter)
                 NamePill(shelf: shelf, controller: controller)
                     .position(x: 90, y: 150)

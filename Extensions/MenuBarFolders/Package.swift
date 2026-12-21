@@ -11,6 +11,7 @@ let package = Package(
         .package(path: "../../Kit")
     ],
     targets: [
-        .target(name: "MenuBarFolders", dependencies: [.product(name: "XNotchKit", package: "Kit")])
+        .target(name: "MenuBarFolders", dependencies: [.product(name: "XNotchKit", package: "Kit")]),
+        .testTarget(name: "MenuBarFoldersTests", dependencies: ["MenuBarFolders"])
     ]
 )

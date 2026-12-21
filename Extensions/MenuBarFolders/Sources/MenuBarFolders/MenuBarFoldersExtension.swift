@@ -105,6 +105,7 @@ private struct SettingsPane: View {
                                 .scaledToFit()
                                 .frame(width: 28, height: 16)
                             Text(item.name)
+                            if !store.isPresent(item) { Text("Currently unavailable").foregroundStyle(.secondary) }
                             Spacer()
                             Menu("Move To") {
                                 ForEach(store.folders.filter { $0.id != folder.id }) { other in
@@ -143,6 +144,7 @@ private struct SettingsPane: View {
                             .scaledToFit()
                             .frame(width: 28, height: 16)
                         Text(item.name)
+                        if !store.isPresent(item) { Text("Currently unavailable").foregroundStyle(.secondary) }
                         Spacer()
                         if !store.folders.isEmpty {
                             Menu("Move To") {

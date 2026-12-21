@@ -12,6 +12,13 @@ struct BarItem: Identifiable, Equatable {
     let bounds: CGRect
     let appName: String
 
+    var isOnScreen = true
+    var hasAmbiguousTitle = false
+
+    var isVisibleOnBar: Bool {
+        isOnScreen && CGDisplayBounds(CGMainDisplayID()).contains(CGPoint(x: bounds.midX, y: bounds.midY))
+    }
+
     var name: String {
         let app = Self.readable(appName, splitWords: false)
         guard let title, !title.isEmpty, !title.hasPrefix("Item-"), title != appName else { return app }
@@ -33,9 +40,11 @@ struct BarItem: Identifiable, Equatable {
 
     /// Clock and Control Center can't be moved, so they can't go in a folder.
     var isMovable: Bool {
+        guard !hasAmbiguousTitle else { return false }
         guard bundleID == "com.apple.controlcenter" else { return true }
         // AudioVideoModule is the camera/mic indicator, there only while in use.
-        return !["Clock", "BentoBox", "AudioVideoModule"].contains(title ?? "")
+        guard let title, !title.isEmpty else { return false }
+        return !["Clock", "BentoBox", "BentoBox-0", "AudioVideoModule"].contains(title)
     }
 
     func liveBounds() -> CGRect { WindowServer.bounds(of: windowID) ?? bounds }
@@ -79,12 +88,12 @@ struct BarItem: Identifiable, Equatable {
 
         // Every other display's menu bar has its own copy of each item. Only
         // the main display's can be moved: it's titled, and it sits on that
-        // display's row. Titles need Screen Recording; the row always works
-        // unless the displays line up at the top.
+        // display's row. Exclude visible copies on neighbouring displays.
+        // Keep untitled windows in the layout so the divider protects them.
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let mainTop = CGDisplayBounds(CGMainDisplayID()).minY
+        let main = CGDisplayBounds(CGMainDisplayID())
 
-        struct Raw { let wid: CGWindowID; let pid: pid_t; let title: String?; let bounds: CGRect }
+        struct Raw { let wid: CGWindowID; let pid: pid_t; let title: String?; let bounds: CGRect; let onScreen: Bool }
         var raws: [Raw] = []
         for info in infos {
             guard let wid = info[kCGWindowNumber] as? CGWindowID,
@@ -92,15 +101,15 @@ struct BarItem: Identifiable, Equatable {
                   let layer = info[kCGWindowLayer] as? Int, layer != mainMenuLevel,
                   let boundsDict = info[kCGWindowBounds] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsDict),
-                  bounds.width > 0, abs(bounds.minY - mainTop) < 1 else { continue }
-            raws.append(Raw(wid: wid, pid: pid, title: info[kCGWindowName] as? String, bounds: bounds))
-        }
-        if raws.contains(where: { $0.title?.isEmpty == false }) {
-            raws.removeAll { $0.title?.isEmpty != false }
+                  bounds.width > 0, bounds.height > 0, abs(bounds.minY - main.minY) < 1 else { continue }
+            let onScreen = info[kCGWindowIsOnscreen] as? Bool == true
+            if onScreen && !main.contains(CGPoint(x: bounds.midX, y: bounds.midY)) { continue }
+            raws.append(Raw(wid: wid, pid: pid, title: info[kCGWindowName] as? String, bounds: bounds, onScreen: onScreen))
         }
 
         // Same app, same title: number them by window ID, which doesn't change
         // when the items move.
+        let untitledByOwner = Dictionary(grouping: raws.filter { $0.title?.isEmpty != false }, by: \.pid)
         var seen: [String: Int] = [:]
         var items: [BarItem] = []
         for raw in raws.sorted(by: { $0.wid < $1.wid }) {
@@ -111,7 +120,8 @@ struct BarItem: Identifiable, Equatable {
             seen[base] = index + 1
             items.append(BarItem(id: index == 0 ? base : "\(base)#\(index)", windowID: raw.wid, pid: raw.pid,
                                  bundleID: bundleID, title: raw.title, bounds: raw.bounds,
-                                 appName: app?.localizedName ?? "Menu Bar Item"))
+                                 appName: app?.localizedName ?? "Menu Bar Item", isOnScreen: raw.onScreen,
+                                 hasAmbiguousTitle: raw.title?.isEmpty != false && (untitledByOwner[raw.pid]?.count ?? 0) > 1))
         }
         return items.sorted { $0.bounds.minX < $1.bounds.minX }
     }

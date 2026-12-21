@@ -24,7 +24,7 @@ final class DragIntoFolderWatcher {
 
     /// A listen-only tap on the session: it sees every press and drag on the
     /// way to whichever app gets it, and never holds one up.
-    init(controller: BarController) {
+    init?(controller: BarController) {
         self.controller = controller
         let mask = (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.leftMouseDragged.rawValue)
             | (1 << CGEventType.leftMouseUp.rawValue) | (1 << CGEventType.mouseMoved.rawValue)
@@ -43,13 +43,15 @@ final class DragIntoFolderWatcher {
             return Unmanaged.passUnretained(event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque())
         DebugLog.write("event tap created=\(tap != nil)")
-        guard let tap else { return }
+        guard let tap else { return nil }
         self.tap = tap
         source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
     }
 
     func stop() {
+        dwell?.cancel()
+        controller = nil
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         tap = nil
@@ -104,7 +106,7 @@ final class DragIntoFolderWatcher {
             // off screen; ignore everything while it works.
             guard command, !controller.mover.busy else { return }
             let filed = controller.store.filedIDs
-            dragged = BarItem.current().first { $0.bounds.contains(point) && $0.isMovable && !filed.contains($0.id) }
+            dragged = BarItem.current().first { $0.isVisibleOnBar && $0.bounds.contains(point) && $0.isMovable && !filed.contains($0.id) }
             DebugLog.write("cmd-press at \(point) on \(dragged?.id ?? "nothing")")
             target = nil
         case .leftMouseDragged:

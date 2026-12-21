@@ -415,8 +415,7 @@ enum Thumbnails {
     }
 }
 
-/// Drives the shared Quick Look panel directly, since a shelf panel never
-/// becomes part of an active responder chain.
+/// Drives the shared Quick Look panel for the shelf that opened it.
 @MainActor
 final class QuickLook: NSObject, QLPreviewPanelDataSource {
     static let shared = QuickLook()

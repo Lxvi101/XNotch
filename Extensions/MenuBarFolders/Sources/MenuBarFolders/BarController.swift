@@ -25,6 +25,7 @@ final class BarController: NSObject {
     let mover = ItemMover()
     private let log = Logger(subsystem: "dev.levi.XNotch.extension", category: "menubarfolders")
     private var divider: NSStatusItem?
+    private var layout: DividerLayout?
     /// A divider being placed, not yet stretched.
     private var stagingDivider: NSStatusItem?
     private var dividerGeneration = 0
@@ -48,17 +49,18 @@ final class BarController: NSObject {
 
     /// Everything that moves icons runs one after another: the mover drives
     /// a single pointer, and two jobs at once would undo each other.
-    private var lastJob: Task<Void, Never>?
+    private var jobs: [@MainActor () async -> Void] = []
+    private var worker: Task<Void, Never>?
+    private var startup: Task<Void, Never>?
     private var stopped = false
 
     /// Watching the bar for icons that turn up on the wrong side of the divider.
     private var barPoll: DispatchSourceTimer?
-    private var barWindows: Set<CGWindowID> = []
+    private var lastInventory: [BarItem] = []
     private var pendingCheck: DispatchWorkItem?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-    /// Tries to put each icon in place, per window, so one that won't move
-    /// isn't dragged forever.
-    private var attempts: [String: (window: CGWindowID, count: Int)] = [:]
+    /// Earliest retry for a window whose placement may have failed.
+    private var attempts: [String: (window: CGWindowID, retryAfter: ContinuousClock.Instant)] = [:]
 
     private static let collapsedLength: CGFloat = 10_000
     private static let layoutVersion = 2
@@ -85,11 +87,14 @@ final class BarController: NSObject {
         for folder in store.folders { makeStatusItem(for: folder) }
         dragWatcher = DragIntoFolderWatcher(controller: self)
 
-        Task {
+        refreshPresence()
+        watchBar()
+        startup = Task {
             // Let the folders land before measuring the bar.
             try? await Task.sleep(for: .milliseconds(300))
             await waitForAccessibility()
             guard !stopped else { return }
+            if dragWatcher == nil { dragWatcher = DragIntoFolderWatcher(controller: self) }
             // Filed icons are all in view at launch, with no divider yet.
             // Usually they still sit together where the last divider left
             // them, and one made in place hides them at once. Anything that
@@ -97,20 +102,22 @@ final class BarController: NSObject {
             // the user is idle. At login most apps start after XNotch and add
             // their icons over the next minute, each wherever it likes, which
             // the watch catches.
-            enqueue { [weak self] in await self?.hideInPlace() }
-            refreshPresence()
-            watchBar()
+            enqueue { await self.hideInPlace() }
             scheduleCheck(after: 0)
         }
     }
 
     /// Runs `job` once every job before it has finished.
     private func enqueue(_ job: @escaping @MainActor () async -> Void) {
-        let previous = lastJob
-        lastJob = Task { [weak self] in
-            await previous?.value
-            guard let self, !self.stopped else { return }
-            await job()
+        guard !stopped else { return }
+        jobs.append(job)
+        guard worker == nil else { return }
+        worker = Task {
+            while !Task.isCancelled, !jobs.isEmpty {
+                let next = jobs.removeFirst()
+                await next()
+            }
+            worker = nil
         }
     }
 
@@ -126,6 +133,7 @@ final class BarController: NSObject {
     /// Whether moving works; when it doesn't, a click on a folder asks for it.
     @discardableResult
     func ensureAccessibility() -> Bool {
+        guard !stopped else { return false }
         if canMoveItems { return true }
         DebugLog.write("blocked: Accessibility not granted")
         requestAccessibility?()
@@ -136,14 +144,17 @@ final class BarController: NSObject {
     private func waitForAccessibility() async {
         guard !canMoveItems else { return }
         DebugLog.write("waiting for Accessibility")
-        while !canMoveItems {
+        while !canMoveItems, !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2))
         }
-        DebugLog.write("Accessibility granted")
+        if canMoveItems { DebugLog.write("Accessibility granted") }
     }
 
     func stop() {
         stopped = true
+        startup?.cancel()
+        worker?.cancel()
+        jobs.removeAll()
         barPoll?.cancel()
         barPoll = nil
         pendingCheck?.cancel()
@@ -154,10 +165,26 @@ final class BarController: NSObject {
         dragWatcher = nil
         drawer.close(animated: false)
         // Everything filed comes back into view when the divider goes.
-        if let divider { NSStatusBar.system.removeStatusItem(divider) }
+        discardStaging()
+        releaseDivider()
         folderItems.values.forEach(remove)
         folderItems = [:]
-        divider = nil
+    }
+
+    private func releaseDivider() {
+        guard let divider else { return }
+        divider.length = 1
+        NSStatusBar.system.removeStatusItem(divider)
+        self.divider = nil
+        layout = nil
+    }
+
+    private func discardStaging() {
+        if let stagingDivider {
+            stagingDivider.length = 1
+            NSStatusBar.system.removeStatusItem(stagingDivider)
+        }
+        stagingDivider = nil
     }
 
     // MARK: Placement
@@ -206,6 +233,15 @@ final class BarController: NSObject {
         }
     }
 
+    /// A folder can have positive coordinates while macOS has tucked it
+    /// behind the notch. Verify its window before hiding anything under it.
+    private var visibleFolderFrames: [CGRect] {
+        folderFrames.compactMap { entry in
+            guard let id = window(for: entry.id), WindowServer.isOnScreen(id) else { return nil }
+            return entry.frame
+        }
+    }
+
     /// The leftmost icon that should stay in view: unfiled and on the bar.
     /// The folders stand in when everything else is filed.
     private func boundary(excluding excluded: Set<String> = []) -> (window: CGWindowID, bounds: CGRect)? {
@@ -216,7 +252,7 @@ final class BarController: NSObject {
     /// folders, and XNotch's other icons.
     private func shown(excluding excluded: Set<String> = []) -> [(window: CGWindowID, bounds: CGRect)] {
         let filed = store.filedIDs.union(excluded)
-        let loose = BarItem.current().filter { !filed.contains($0.id) && $0.bounds.minX > 0 && $0.bounds.width > 0 }
+        let loose = BarItem.current().filter { !filed.contains($0.id) && $0.isVisibleOnBar }
             .map { (window: $0.windowID, bounds: $0.bounds) }
         let folders = folderFrames.compactMap { entry in window(for: entry.id).map { (window: $0, bounds: entry.frame) } }
         let kept = keptOwnIcons().filter { !excluded.contains($0.id) && $0.bounds.minX > 0 }
@@ -246,7 +282,7 @@ final class BarController: NSObject {
     /// checked; a miss is Command-dragged into place, twice at most.
     private func stageDivider(excluding excluded: Set<String> = [], drags maxDrags: Int = 2) async -> (item: NSStatusItem, bar: BarItem)? {
         await waitForBarToSettle()
-        guard var target = boundary(excluding: excluded) else { return nil }
+        guard !stopped, var target = boundary(excluding: excluded) else { return nil }
         dividerGeneration += 1
         let name = "MenuBarFolders.Divider.\(dividerGeneration % 2)"
         // Distance from the screen's right edge to the item's right edge.
@@ -254,7 +290,6 @@ final class BarController: NSObject {
         // A status item made at zero length can stay without a real window.
         let fresh = NSStatusBar.system.statusItem(withLength: 1)
         stagingDivider = fresh
-        defer { stagingDivider = nil }
         fresh.autosaveName = name
         fresh.isVisible = true
         fresh.button?.image = nil
@@ -262,8 +297,9 @@ final class BarController: NSObject {
         // Until then its window is parked off the bar, and a drag would lift
         // it without ever dropping it in.
         _ = await waitForPlacement(of: fresh)
-        guard let id = fresh.button?.window.flatMap(WindowServer.id(of:)), let item = BarItem.own(id) else {
-            NSStatusBar.system.removeStatusItem(fresh)
+        guard !stopped, let id = fresh.button?.window.flatMap(WindowServer.id(of:)), let item = BarItem.own(id),
+              Self.isOnBarRow(item.bounds) else {
+            discardStaging()
             return nil
         }
         // Stretched, it hides everything left of it, so it may only be
@@ -278,7 +314,7 @@ final class BarController: NSObject {
         var seated = isSeated()
         DebugLog.write("divider made beside \(target.window): in place=\(seated) at \(WindowServer.bounds(of: item.windowID)?.minX ?? -1)")
         var attempt = 0
-        while !seated && attempt < maxDrags {
+        while !stopped && !seated && attempt < maxDrags {
             attempt += 1
             let drop = dividerDrop(before: target.window)
             let moved = await mover.move(item, to: drop.side, of: drop.window)
@@ -288,7 +324,7 @@ final class BarController: NSObject {
             if !seated, let next = boundary(excluding: excluded) { target = next }
         }
         guard seated else {
-            NSStatusBar.system.removeStatusItem(fresh)
+            discardStaging()
             return nil
         }
         return (fresh, item)
@@ -297,7 +333,7 @@ final class BarController: NSObject {
     /// Waits up to 1.5 s for `item` to rest on the bar.
     private func waitForPlacement(of item: NSStatusItem) async -> Bool {
         let start = ContinuousClock.now
-        while ContinuousClock.now - start < .milliseconds(1500) {
+        while !Task.isCancelled, ContinuousClock.now - start < .milliseconds(1500) {
             try? await Task.sleep(for: .milliseconds(30))
             if let id = item.button?.window.flatMap(WindowServer.id(of:)), let bounds = WindowServer.bounds(of: id),
                bounds.width > 0, bounds.minX > 0, Self.isOnBarRow(bounds) {
@@ -316,7 +352,7 @@ final class BarController: NSObject {
     private func dividerDrop(before target: CGWindowID) -> (window: CGWindowID, side: ItemMover.Side) {
         let own = Set(folderItems.keys.compactMap(window(for:))).union(keptOwnIcons().map(\.windowID))
         guard own.contains(target), let bounds = WindowServer.bounds(of: target),
-              let left = BarItem.current().filter({ $0.bounds.minX > 0 && $0.bounds.maxX <= bounds.minX + 1 })
+              let left = BarItem.current().filter({ $0.isVisibleOnBar && $0.bounds.maxX <= bounds.minX + 1 })
                 .max(by: { $0.bounds.maxX < $1.bounds.maxX }) else { return (target, .left) }
         return (left.windowID, .right)
     }
@@ -329,18 +365,52 @@ final class BarController: NSObject {
     /// Stretches a staged divider, which pushes everything left of it off
     /// screen, and retires the old one. The new one is in before the old one
     /// goes, so nothing filed flashes into view.
-    private func commit(_ staged: (item: NSStatusItem, bar: BarItem)) {
-        // Turned off while it was being placed: nothing may stay hidden.
-        guard !stopped else {
-            NSStatusBar.system.removeStatusItem(staged.item)
+    private func commit(_ staged: (item: NSStatusItem, bar: BarItem), before: [BarItem],
+                        filing: (item: BarItem, folder: UUID)? = nil) async {
+        var filed = store.filedIDs
+        if let filing { filed.insert(filing.item.id) }
+        var candidates = Set(before.filter(\.isVisibleOnBar).map(\.windowID))
+        if let layout { candidates.formUnion(layout.parked.keys) }
+        let previouslyOffscreen = Set(before.filter { !$0.isVisibleOnBar && layout?.parked[$0.windowID] == nil }.map(\.windowID))
+        let folders = visibleFolderFrames
+        guard !stopped, canMoveItems, stagingDivider === staged.item,
+              let bounds = WindowServer.bounds(of: staged.bar.windowID), Self.isOnBarRow(bounds),
+              folders.count == folderItems.count,
+              let next = DividerLayout(at: bounds, items: BarItem.current(), filed: filed,
+                                       candidates: candidates, previouslyOffscreen: previouslyOffscreen,
+                                       folderFrames: folders,
+                                       otherOwnFrames: keptOwnIcons().map(\.bounds)) else {
+            discardStaging()
             return
         }
         staged.item.length = Self.collapsedLength
-        let old = divider
-        divider = staged.item
-        if let old {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { NSStatusBar.system.removeStatusItem(old) }
+        releaseDivider()
+        await waitForBarToSettle()
+        let after = BarItem.current()
+        var stillFiled = store.filedIDs
+        if let filing { stillFiled.insert(filing.item.id) }
+        guard !stopped, canMoveItems, stagingDivider === staged.item,
+              let stretched = WindowServer.bounds(of: staged.bar.windowID), Self.isOnBarRow(stretched), stretched.width > bounds.width,
+              visibleFolderFrames.count == folderItems.count,
+              !next.needsRelease(after, filed: stillFiled, divider: stretched) else {
+            discardStaging()
+            return
         }
+        if let filing {
+            guard next.parked[filing.item.windowID] == filing.item.id,
+                  after.contains(where: { $0.windowID == filing.item.windowID && $0.id == filing.item.id &&
+                      !$0.isVisibleOnBar && $0.bounds.maxX <= stretched.minX + 1 }),
+                  store.folder(filing.folder) != nil else {
+                discardStaging()
+                return
+            }
+            store.file(filing.item, in: filing.folder)
+        }
+        stagingDivider = nil
+        divider = staged.item
+        layout = next
+        refreshPresence()
+        if let filing { refreshIcon(for: filing.folder) }
     }
 
     /// Icons slide into place after a move. Measure the bar only once two
@@ -348,7 +418,7 @@ final class BarController: NSObject {
     private func waitForBarToSettle() async {
         var last = BarItem.current().map(\.bounds)
         let deadline = ContinuousClock.now + .milliseconds(600)
-        while ContinuousClock.now < deadline {
+        while !Task.isCancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(40))
             let now = BarItem.current().map(\.bounds)
             if now == last { return }
@@ -387,8 +457,8 @@ final class BarController: NSObject {
 
     /// Reads which filed icons are in the bar, so quit apps drop out of the
     /// drawer and the folder's face.
-    private func refreshPresence() {
-        if store.updatePresence(BarItem.current()) { refreshIcons() }
+    private func refreshPresence(_ items: [BarItem] = BarItem.current()) {
+        if store.updatePresence(items, parked: layout?.parked ?? [:]) { refreshIcons() }
     }
 
     @objc private func folderClicked(_ sender: NSStatusBarButton) {
@@ -468,13 +538,18 @@ final class BarController: NSObject {
     func file(_ item: BarItem, in folderID: UUID) {
         DebugLog.write("file \(item.id)")
         guard ensureAccessibility() else { return }
-        store.file(item, in: folderID)
-        feedback.tick()
         enqueue { [weak self] in
-            guard let self else { return }
-            await store.capture([item])
-            refreshIcon(for: folderID)
-            await stash([item.id])
+            guard let self, store.folder(folderID) != nil, !store.filedIDs.contains(item.id),
+                  let live = BarItem.current().first(where: { $0.windowID == item.windowID && $0.id == item.id }),
+                  live.isMovable else { return }
+            await store.capture([live])
+            await stash([live.id], filing: (live, folderID))
+            guard !stopped else { return }
+            if store.folder(containing: live.id)?.id == folderID {
+                feedback.tick()
+            } else {
+                NSSound.beep()
+            }
         }
     }
 
@@ -484,6 +559,7 @@ final class BarController: NSObject {
         guard ensureAccessibility() else { return }
         let folderID = store.folder(containing: itemID)?.id
         store.unfile(itemID)
+        if store.filedIDs.isEmpty { releaseDivider() }
         if let folderID { refreshIcon(for: folderID) }
         feedback.tick()
         if revealed?.item.id == itemID {
@@ -494,7 +570,7 @@ final class BarController: NSObject {
             guard let self, let item = BarItem.current().first(where: { $0.id == itemID }) else { return }
             if let point, let spot = dropSpot(at: point, excluding: item.windowID) {
                 await mover.move(item, to: spot.side, of: spot.window)
-            } else if let boundary = boundary(excluding: [itemID]) {
+            } else if isHidden(item.bounds), let boundary = boundary(excluding: [itemID]) {
                 await mover.move(item, to: .left, of: boundary.window)
             }
         }
@@ -504,7 +580,7 @@ final class BarController: NSObject {
 
     /// The icon a drop at `point` (global display coordinates) lands beside.
     private func dropSpot(at point: CGPoint, excluding window: CGWindowID) -> (window: CGWindowID, side: ItemMover.Side)? {
-        let onBar = BarItem.current().filter { $0.bounds.minX > 0 && $0.windowID != window && $0.isMovable }
+        let onBar = BarItem.current().filter { $0.isVisibleOnBar && $0.windowID != window && $0.isMovable }
             .map { ($0.windowID, $0.bounds) } + folderFrames.compactMap { entry in self.window(for: entry.id).map { ($0, entry.frame) } }
         guard let barBottom = onBar.map(\.1.maxY).max(), point.y <= barBottom + 8,
               let nearest = onBar.min(by: { abs($0.1.midX - point.x) < abs($1.1.midX - point.x) }) else { return nil }
@@ -512,6 +588,7 @@ final class BarController: NSObject {
     }
 
     func addFolder() {
+        guard !stopped else { return }
         let folder = store.addFolder()
         seedFolderPositions()
         makeStatusItem(for: folder)
@@ -520,6 +597,7 @@ final class BarController: NSObject {
     func removeFolder(_ id: UUID) {
         drawer.close(animated: false)
         let items = store.removeFolder(id)
+        if store.filedIDs.isEmpty { releaseDivider() }
         if let item = folderItems.removeValue(forKey: id) {
             NSStatusBar.system.removeStatusItem(item)
             UserDefaults.standard.removeObject(forKey: Self.positionKey(item.autosaveName))
@@ -527,7 +605,7 @@ final class BarController: NSObject {
         enqueue { [weak self] in
             for filed in items {
                 guard let self, let item = BarItem.current().first(where: { $0.id == filed.id }),
-                      let boundary = boundary(excluding: [filed.id]) else { continue }
+                      isHidden(item.bounds), let boundary = boundary(excluding: [filed.id]) else { continue }
                 await mover.move(item, to: .left, of: boundary.window)
             }
         }
@@ -537,16 +615,24 @@ final class BarController: NSObject {
     /// right before the first icon that stays; the items are dropped just
     /// left of it, and it's stretched straight away, so each item is in view
     /// only for the moment it lands.
-    private func stash(_ ids: Set<String>) async {
-        guard canMoveItems else { return }
-        let showing = { [weak self] in
-            BarItem.current().filter { ids.contains($0.id) && self?.isHidden($0.bounds) == false && $0.id != self?.revealed?.item.id }
+    private func stash(_ ids: Set<String>, filing: (item: BarItem, folder: UUID)? = nil) async {
+        guard !stopped, canMoveItems else { return }
+        func showing(in items: [BarItem]) -> [BarItem] {
+            let filed = store.filedIDs
+            return items.filter { item in
+                let selected = filing?.item.windowID == item.windowID || filed.contains(item.id)
+                return selected && ids.contains(item.id) && item.isVisibleOnBar && item.id != revealed?.item.id
+            }
         }
-        guard !showing().isEmpty, let staged = await stageDivider(excluding: ids) else { return }
-        for item in showing() {
-            await mover.move(item, to: .left, of: staged.bar.windowID)
+        let before = BarItem.current()
+        guard !showing(in: before).isEmpty, let staged = await stageDivider(excluding: ids) else { return }
+        for item in showing(in: BarItem.current()) {
+            if item.bounds.midX > staged.bar.liveBounds().midX {
+                await mover.move(item, to: .left, of: staged.bar.windowID)
+            }
         }
-        commit(staged)
+        await waitForBarToSettle()
+        await commit(staged, before: before, filing: filing)
     }
 
     /// Hides the filed icons in view without moving any of them, when they're
@@ -558,18 +644,19 @@ final class BarController: NSObject {
         guard canMoveItems, dividerBounds == nil, revealed == nil else { return }
         await waitForBarToSettle()
         let filed = store.filedIDs
-        let strays = BarItem.current().filter { filed.contains($0.id) && $0.isMovable && $0.bounds.minX > 0 && $0.bounds.width > 0 }
+        let before = BarItem.current()
+        let strays = before.filter { filed.contains($0.id) && $0.isMovable && $0.isVisibleOnBar }
         guard !strays.isEmpty, let first = boundary(),
               strays.allSatisfy({ $0.bounds.maxX <= first.bounds.minX + 1 }),
               let staged = await stageDivider(drags: 0) else { return }
         guard let mine = WindowServer.bounds(of: staged.bar.windowID),
               strays.allSatisfy({ $0.liveBounds().midX < mine.midX }) else {
             DebugLog.write("hide in place: divider landed among the filed icons")
-            NSStatusBar.system.removeStatusItem(staged.item)
+            discardStaging()
             return
         }
         DebugLog.write("hide in place: \(strays.count) icons")
-        commit(staged)
+        await commit(staged, before: before)
     }
 
     /// Nil when there's no divider on the bar, including one macOS dropped
@@ -580,40 +667,23 @@ final class BarController: NSObject {
         return bounds
     }
 
-    /// Left of the divider. Without one, off the left of the bar.
+    /// An offscreen icon belongs to this layout only while its divider exists.
     private func isHidden(_ bounds: CGRect) -> Bool {
-        guard let divider = dividerBounds else { return bounds.minX <= 0 }
+        guard let divider = dividerBounds else { return false }
         return bounds.maxX <= divider.minX + 1
     }
 
     // MARK: Keeping the bar in order
 
-    /// Puts every icon back on its side of the divider: filed ones out of
-    /// sight, loose ones in view. Apps add their icons wherever they like (at
-    /// login, on relaunch, after an update), so a filed icon can turn up on
-    /// the bar and a loose one behind the divider.
+    /// An app can recreate a filed icon anywhere on the bar after login or an update.
     private func reconcile() async {
         guard canMoveItems, revealed == nil else { return }
         let items = BarItem.current().filter(\.isMovable)
         let filed = store.filedIDs
-        let strays = items.filter { filed.contains($0.id) && !isHidden($0.bounds) }
-        var swallowed = dividerBounds == nil ? [] : items.filter { !filed.contains($0.id) && isHidden($0.bounds) }
-        // Walkie's faces and the like, behind the divider after a Command-drag.
-        if dividerBounds != nil { swallowed += keptOwnIcons().filter { isHidden($0.bounds) } }
-        // Whatever is in place now has nothing left to try.
-        let misplaced = Set((strays + swallowed).map(\.id))
+        let strays = items.filter { filed.contains($0.id) && $0.isVisibleOnBar && !isHidden($0.bounds) }
+        let misplaced = Set(strays.map(\.id))
         attempts = attempts.filter { misplaced.contains($0.key) }
-        let tries = (strays + swallowed).filter(shouldTry)
-        guard !tries.isEmpty else { return }
-        DebugLog.write("reconcile: stash \(strays.map(\.id)) bring back \(swallowed.map(\.id))")
-
-        for item in swallowed where tries.contains(item) {
-            guard let boundary = boundary(excluding: [item.id]) else { break }
-            // A drop on one of XNotch's own icons never lands; beside the other app's icon instead.
-            let drop = dividerDrop(before: boundary.window)
-            await mover.move(item, to: drop.side, of: drop.window)
-        }
-        let stashing = strays.filter(tries.contains)
+        let stashing = strays.filter(shouldTry)
         if !stashing.isEmpty {
             await store.capture(stashing)
             refreshIcons()
@@ -621,31 +691,39 @@ final class BarController: NSObject {
         }
     }
 
-    /// Two tries per icon, counted again when its app makes a new window.
+    /// Recheck a failed placement after a quiet interval. Recreated windows
+    /// get an immediate attempt and a temporarily crowded bar can recover.
     private func shouldTry(_ item: BarItem) -> Bool {
-        var entry = attempts[item.id] ?? (item.windowID, 0)
-        if entry.window != item.windowID { entry = (item.windowID, 0) }
-        guard entry.count < 2 else { return false }
-        attempts[item.id] = (entry.window, entry.count + 1)
+        if let attempt = attempts[item.id], attempt.window == item.windowID, attempt.retryAfter > .now { return false }
+        attempts[item.id] = (item.windowID, .now + .seconds(30))
         return true
     }
 
-    /// Checks the bar whenever its set of windows changes: an app started or
-    /// quit, made or dropped an icon, or a display came or went. A list of
-    /// window numbers every few seconds costs next to nothing; the bar is
-    /// only measured when the list changes.
+    /// A window can keep its ID while moving to the wrong side of the divider.
+    /// Sample its placement as well as additions and removals.
     private func watchBar() {
-        barWindows = Set(WindowServer.menuBarWindowIDs())
+        lastInventory = BarItem.current()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(2))
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                let now = Set(WindowServer.menuBarWindowIDs())
-                guard now != self.barWindows else { return }
-                self.barWindows = now
-                self.refreshPresence()
-                // Icons slide in; let them land.
+                guard let self, !self.stopped else { return }
+                let items = BarItem.current()
+                var released = false
+                if let layout = self.layout, self.stagingDivider == nil, !self.mover.busy, self.revealed == nil {
+                    let bounds = self.dividerBounds
+                    let caughtOwnIcon = bounds.map { divider in
+                        self.keptOwnIcons().contains { $0.bounds.maxX <= divider.minX + 1 }
+                    } ?? false
+                    if !self.canMoveItems || self.visibleFolderFrames.count != self.folderItems.count || caughtOwnIcon ||
+                        bounds.map({ layout.needsRelease(items, filed: self.store.filedIDs, divider: $0) }) != false {
+                        self.releaseDivider()
+                        released = true
+                    }
+                }
+                self.refreshPresence(items)
+                guard released || items != self.lastInventory || !self.attempts.isEmpty else { return }
+                self.lastInventory = items
                 self.scheduleCheck(after: 0.6)
             }
         }
@@ -686,7 +764,7 @@ final class BarController: NSObject {
     /// revealed icon out, the pointer away from the bar, half a second idle.
     private func checkWhenIdle() {
         pendingCheck = nil
-        guard !stopped else { return }
+        guard !stopped, canMoveItems, !store.filedIDs.isEmpty else { return }
         let anyInput = CGEventType(rawValue: ~0)!
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
         let busy = NSEvent.pressedMouseButtons != 0 || drawer.openFolder != nil || revealed != nil
@@ -724,42 +802,38 @@ final class BarController: NSObject {
         restashTask?.cancel()
         enqueue { [weak self] in
             guard let self else { return }
-            if let previous = revealed, previous.item.id != filed.id {
+            if let previous = revealed {
                 revealed = nil
                 await stash([previous.item.id])
             }
-            // Measured now: the jobs before this one may have moved things.
-            guard let item = BarItem.current().first(where: { $0.id == filed.id }),
-                  let folderWindow = window(for: anchorID) else {
-                NSSound.beep()
-                return
+            guard !stopped, store.folder(containing: filed.id)?.id == folderID,
+                  let item = BarItem.current().first(where: { $0.id == filed.id && $0.isMovable }),
+                  let bounds = WindowServer.bounds(of: item.windowID) else { return }
+            switch await StatusItemAction.press(pid: item.pid, bounds: bounds, window: item.windowID) {
+            case .performed, .uncertain: return
+            case .unavailable: break
             }
-            // Out beside its folder, so its menu drops from where the drawer
-            // was. An item already in view is clicked where it is.
-            if !Self.isShowing(item) {
-                let didMove = await mover.move(item, to: .left, of: folderWindow)
-                log.info("open: moved=\(didMove)")
+
+            // Custom status views sometimes expose no Accessibility action.
+            // Re-read the exact window before using the compatibility click.
+            guard !stopped, store.filedIDs.contains(filed.id), let folderWindow = window(for: anchorID),
+                  let current = BarItem.current().first(where: { $0.windowID == item.windowID && $0.id == filed.id })
+            else { return }
+            if !current.isVisibleOnBar {
+                await mover.move(current, to: .left, of: folderWindow)
             }
-            guard let live = BarItem.current().first(where: { $0.id == item.id }), Self.isShowing(live) else {
-                log.error("open: item did not come into view")
-                NSSound.beep()
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !stopped, let live = BarItem.current().first(where: { $0.windowID == current.windowID && $0.id == filed.id }),
+                  live.isVisibleOnBar else {
+                if !stopped { NSSound.beep() }
                 return
             }
             revealed = (live, folderID)
-            // Some apps need a beat after their item lands before a click takes.
-            try? await Task.sleep(for: .milliseconds(30))
             let before = Self.onScreenWindows()
             await mover.click(live)
             log.info("open: clicked at \(live.liveBounds().midX)")
+            guard !stopped else { return }
             watchForMenuToClose(live, windowsBefore: Set(before.map(\.id)))
-        }
-    }
-
-    private static func isShowing(_ item: BarItem) -> Bool {
-        let bounds = item.liveBounds()
-        return bounds.minX > 0 && NSScreen.screens.contains { screen in
-            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return false }
-            return CGDisplayBounds(id).contains(CGPoint(x: bounds.midX, y: bounds.midY))
         }
     }
 
@@ -776,7 +850,7 @@ final class BarController: NSObject {
                 let windows = Self.onScreenWindows()
                 let barBottom = item.liveBounds().maxY
                 if ContinuousClock.now - start < .milliseconds(800) {
-                    opened.formUnion(windows.filter { !windowsBefore.contains($0.id) && $0.layer > 0 }.map(\.id))
+                    opened.formUnion(windows.filter { $0.pid == item.pid && !windowsBefore.contains($0.id) && $0.layer > 0 }.map(\.id))
                 }
                 let open = windows.contains { window in
                     window.id != item.windowID && (opened.contains(window.id)
@@ -833,7 +907,8 @@ final class BarController: NSObject {
     }
 
     private func showFolderMenu(for folderID: UUID, from button: NSStatusBarButton) {
-        guard let folder = store.folders.first(where: { $0.id == folderID }) else { return }
+        refreshPresence()
+        guard let folder = store.shownFolder(folderID) else { return }
         let menu = NSMenu()
         let add = NSMenuItem(title: "Add to “\(folder.name)”", action: nil, keyEquivalent: "")
         add.submenu = addMenu(for: folderID)
@@ -850,7 +925,7 @@ final class BarController: NSObject {
             menu.addItem(remove)
         }
         menu.addItem(.separator())
-        let hiddenCount = store.hidden.items.count
+        let hiddenCount = store.shownFolder(FolderStore.hiddenID)?.items.count ?? 0
         let showHidden = ClosureMenuItem(title: hiddenCount == 0 ? "Show Always Hidden" : "Show Always Hidden (\(hiddenCount))") { [weak self] in
             self?.drawer.close(animated: false)
             self?.toggleAlwaysHidden(from: folderID)
@@ -883,7 +958,7 @@ final class BarController: NSObject {
     private func addMenu(for folderID: UUID) -> NSMenu {
         let menu = NSMenu()
         let filed = store.filedIDs
-        let candidates = BarItem.current().filter { !filed.contains($0.id) && $0.isMovable && $0.bounds.minX > 0 }
+        let candidates = BarItem.current().filter { !filed.contains($0.id) && $0.isMovable && $0.isVisibleOnBar }
         for item in candidates {
             let entry = ClosureMenuItem(title: item.name) { [weak self] in self?.file(item, in: folderID) }
             if let image = WindowServer.image(of: item.windowID) {
@@ -891,7 +966,7 @@ final class BarController: NSObject {
             }
             menu.addItem(entry)
         }
-        for other in store.allFolders where other.id != folderID && !other.items.isEmpty {
+        for other in store.allFolders.compactMap({ store.shownFolder($0.id) }) where other.id != folderID && !other.items.isEmpty {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             menu.addItem(.sectionHeader(title: other.name))
             for filed in other.items {

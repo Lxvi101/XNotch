@@ -37,6 +37,7 @@ final class FolderStore {
     private static let hiddenKey = "alwaysHidden"
 
     func load(defaults: UserDefaults, directory: URL) {
+        presentIDs = []
         self.defaults = defaults
         imageDirectory = directory.appendingPathComponent("Icons", isDirectory: true)
         try? FileManager.default.createDirectory(at: imageDirectory!, withIntermediateDirectories: true)
@@ -80,33 +81,22 @@ final class FolderStore {
 
     // MARK: On the bar now
 
-    /// Icons the bar has right now, by BarItem.id. A quit app's icon
-    /// stays filed and comes back when the app does, but the drawer only
-    /// shows what can be opened. Nil until the bar has been read once.
-    private(set) var presentIDs: Set<String>?
+    /// Saved membership survives an app quitting. Only a live window can
+    /// supply an icon in the drawer, including one parked by our divider.
+    private(set) var presentIDs: Set<String> = []
 
-    /// Updates which filed icons are in the bar. Only touches observers when
-    /// that changes.
     @discardableResult
-    func updatePresence(_ items: [BarItem]) -> Bool {
-        // An empty read is the window server failing, not a bar with nothing on it.
-        guard !items.isEmpty else { return false }
-        // Every icon, filed or not, so one filed a moment from now shows at once.
-        var ids = Set(items.map(\.id))
-        // Without Screen Recording no item has a title and every ID loses its
-        // title part, so match those by app instead of hiding everything.
-        if !items.contains(where: { $0.title?.isEmpty == false }) {
-            let apps = Set(items.compactMap(\.bundleID))
-            for item in allFolders.flatMap(\.items) where item.bundleID.map(apps.contains) == true {
-                ids.insert(item.id)
-            }
-        }
+    func updatePresence(_ items: [BarItem], parked: [CGWindowID: String]) -> Bool {
+        let filed = filedIDs
+        let ids = Set(items.filter { item in
+            item.isMovable && (item.isVisibleOnBar || (filed.contains(item.id) && parked[item.windowID] == item.id))
+        }.map(\.id))
         guard ids != presentIDs else { return false }
         presentIDs = ids
         return true
     }
 
-    func isPresent(_ item: FiledItem) -> Bool { presentIDs?.contains(item.id) ?? true }
+    func isPresent(_ item: FiledItem) -> Bool { presentIDs.contains(item.id) }
 
     /// The folder as the drawer shows it: only the icons in the bar now.
     func shownFolder(_ id: UUID) -> BarFolder? {

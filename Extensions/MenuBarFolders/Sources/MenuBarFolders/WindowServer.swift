@@ -50,6 +50,11 @@ enum WindowServer {
         return CGSGetScreenRectForWindow(connection, window, &rect) == .success ? rect : nil
     }
 
+    static func isOnScreen(_ window: CGWindowID) -> Bool {
+        guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[CFString: Any]] else { return false }
+        return info.first?[kCGWindowIsOnscreen] as? Bool == true
+    }
+
     /// Lets a background app hide the cursor while it posts events.
     static func allowBackgroundCursorControl() {
         _ = CGSSetConnectionProperty(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)

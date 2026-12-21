@@ -64,15 +64,15 @@ enum NotchZone {
     }
 }
 
-/// A borderless panel that floats over everything without activating XNotch.
-/// It can still become key, for Quick Look's space bar and the shelf's keys.
+/// Showing a shelf uses orderFrontRegardless so a drop leaves the source app
+/// focused. Clicking the shelf activates it for selection and keyboard commands.
 final class ShelfPanel: NSPanel {
     var onKeyDown: ((NSEvent) -> Bool)?
     var onKeyChange: ((Bool) -> Void)?
 
     init(shelfSize: CGSize) {
         super.init(contentRect: ShelfGeometry.windowFrame(forShelf: CGRect(origin: .zero, size: shelfSize)),
-                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                   styleMask: [.borderless], backing: .buffered, defer: false)
         isFloatingPanel = true
         level = .floating
         backgroundColor = .clear
@@ -89,27 +89,9 @@ final class ShelfPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     /// Keys go to the shelf before the hosting view, which would swallow the space bar.
-    /// Any click on the shelf takes the keys, without activating XNotch, so
-    /// Delete never lands in the app that was frontmost before.
     override func sendEvent(_ event: NSEvent) {
-        switch event.type {
-        case .keyDown:
-            if onKeyDown?(event) == true { return }
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            takeKeys()
-        default:
-            break
-        }
+        if event.type == .keyDown, isKeyWindow, onKeyDown?(event) == true { return }
         super.sendEvent(event)
-    }
-
-    /// Makes the panel key, even when AppKit still counts it as key from
-    /// before another app took the keyboard.
-    func takeKeys() {
-        guard isVisible else { return }
-        if isKeyWindow, NSApp.isActive { return }
-        if isKeyWindow { super.resignKey() }
-        makeKey()
     }
 
     override func becomeKey() {

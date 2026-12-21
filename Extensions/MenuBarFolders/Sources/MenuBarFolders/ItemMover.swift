@@ -24,19 +24,21 @@ final class ItemMover {
     /// Puts `item` on `side` of the window `target`. Returns whether it moved.
     @discardableResult
     func move(_ item: BarItem, to side: Side, of target: CGWindowID) async -> Bool {
-        guard !busy, let before = WindowServer.bounds(of: target) else { return false }
+        guard !Task.isCancelled, !busy, let before = WindowServer.bounds(of: target) else { return false }
         busy = true
         defer { busy = false }
 
         func releasePoint(_ bounds: CGRect) -> CGPoint {
             CGPoint(x: side == .left ? bounds.minX - 1 : bounds.maxX + 1, y: bounds.midY)
         }
-        let start = item.liveBounds().origin
+        guard let start = WindowServer.bounds(of: item.windowID)?.origin else { return false }
         let press = CGPoint(x: 20_000, y: 20_000)
         let planned = releasePoint(before)
 
-        return await withHiddenCursor(warpingTo: Self.isOnScreen(planned) ? planned : nil) {
-            guard let down = event(.leftMouseDown, at: press, window: item.windowID, pid: item.pid, command: true)
+        let display = CGDisplayBounds(CGMainDisplayID())
+        guard abs(before.minY - display.minY) < 1, display.contains(planned) else { return false }
+        return await withHiddenCursor(warpingTo: planned) {
+            guard !Task.isCancelled, let down = event(.leftMouseDown, at: press, window: item.windowID, pid: item.pid, command: true)
             else { return false }
             deliverMove(down, pid: item.pid)
             // The item lifts (jumps to the pointer) when it takes the press,
@@ -44,8 +46,13 @@ final class ItemMover {
             // The target may be one of them, so measure it again now.
             let lifted = await waitToLeave(item.windowID, origin: start, timeout: .milliseconds(300))
             try? await Task.sleep(for: .milliseconds(20))
-            let release = WindowServer.bounds(of: target).map(releasePoint) ?? planned
-            if release != planned, Self.isOnScreen(release) { CGWarpMouseCursorPosition(release) }
+            // If the target left the bar mid-drag, releasing at its new
+            // location could remove the item. Finish on the original bar row.
+            let release = WindowServer.bounds(of: target).flatMap { bounds -> CGPoint? in
+                let point = releasePoint(bounds)
+                return abs(bounds.minY - display.minY) < 1 && display.contains(point) ? point : nil
+            } ?? planned
+            if release != planned { CGWarpMouseCursorPosition(release) }
             guard let up = event(.leftMouseUp, at: release, window: target, pid: item.pid, command: false) else { return false }
             deliverMove(up, pid: item.pid)
             deliverMove(up, pid: item.pid) // A second release keeps the item from sticking mid-drag.
@@ -59,13 +66,14 @@ final class ItemMover {
 
     /// Clicks an item that is on screen, as the user would.
     func click(_ item: BarItem) async {
-        guard !busy else { return }
+        guard !Task.isCancelled, !busy else { return }
         busy = true
         defer { busy = false }
-        let bounds = item.liveBounds()
+        guard let bounds = WindowServer.bounds(of: item.windowID) else { return }
         let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        guard Self.isOnScreen(point) else { return }
         _ = await withHiddenCursor(warpingTo: point) {
-            guard let down = event(.leftMouseDown, at: point, window: item.windowID, pid: item.pid, command: false, clickState: 1),
+            guard !Task.isCancelled, let down = event(.leftMouseDown, at: point, window: item.windowID, pid: item.pid, command: false, clickState: 1),
                   let up = event(.leftMouseUp, at: point, window: item.windowID, pid: item.pid, command: false, clickState: 0)
             else { return false }
             DebugLog.write("click \(item.id) at \(point)")
@@ -103,7 +111,7 @@ final class ItemMover {
     /// The new origin once the window has left `origin`, nil on timeout.
     private func waitToLeave(_ window: CGWindowID, origin: CGPoint, timeout: Duration) async -> CGPoint? {
         let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
+        while !Task.isCancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
             if let now = WindowServer.bounds(of: window)?.origin, now != origin { return now }
         }
@@ -117,7 +125,7 @@ final class ItemMover {
         var last = WindowServer.bounds(of: window)?.origin
         var stillPolls = 0
         let deadline = ContinuousClock.now + .milliseconds(600)
-        while ContinuousClock.now < deadline, stillPolls < 2 {
+        while !Task.isCancelled, ContinuousClock.now < deadline, stillPolls < 2 {
             try? await Task.sleep(for: .milliseconds(20))
             let now = WindowServer.bounds(of: window)?.origin
             stillPolls = now == last ? stillPolls + 1 : 0
