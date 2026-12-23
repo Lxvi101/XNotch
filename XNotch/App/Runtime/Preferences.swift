@@ -26,6 +26,17 @@ final class Preferences: ObservableObject {
     @Published var musicWingIndicator: MusicWingIndicator {
         didSet { defaults.set(musicWingIndicator.rawValue, forKey: Key.musicWingIndicator) }
     }
+    /// Follow the user's music apps ahead of whatever else plays.
+    @Published var prefersMusicApps: Bool { didSet { defaults.set(prefersMusicApps, forKey: Key.prefersMusicApps) } }
+    /// Every music app, most important first.
+    @Published var musicProviderOrder: [MusicProvider] {
+        didSet { defaults.set(musicProviderOrder.map(\.rawValue), forKey: Key.musicProviderOrder) }
+    }
+    @Published var disabledMusicProviders: Set<MusicProvider> {
+        didSet { defaults.set(disabledMusicProviders.map(\.rawValue).sorted(), forKey: Key.disabledMusicProviders) }
+    }
+    /// Whether videos and other players show while no music app has a track.
+    @Published var showsOtherMedia: Bool { didSet { defaults.set(showsOtherMedia, forKey: Key.showsOtherMedia) } }
     @Published var showsHeadphonesInNotch: Bool { didSet { defaults.set(showsHeadphonesInNotch, forKey: Key.headphones) } }
     @Published var lockScreenMediaEnabled: Bool { didSet { defaults.set(lockScreenMediaEnabled, forKey: Key.lockScreen) } }
     @Published var disabledExtensions: Set<String> {
@@ -62,6 +73,10 @@ final class Preferences: ObservableObject {
         static let lockScreen = "lockScreenMediaEnabled"
         static let headphones = "showsHeadphonesInNotch"
         static let musicWingIndicator = "musicWingIndicator"
+        static let prefersMusicApps = "prefersMusicApps"
+        static let musicProviderOrder = "musicProviderOrder"
+        static let disabledMusicProviders = "disabledMusicProviders"
+        static let showsOtherMedia = "showsOtherMedia"
         static let disabledExtensions = "disabledExtensions"
         static let knownExtensions = "knownExtensions"
         static let onboarding = "hasCompletedOnboarding"
@@ -75,7 +90,7 @@ final class Preferences: ObservableObject {
     private init() {
         defaults.register(defaults: [
             Key.pills: true, Key.haptics: true, Key.media: true, Key.lockScreen: true,
-            Key.headphones: true
+            Key.headphones: true, Key.prefersMusicApps: true, Key.showsOtherMedia: true
         ])
         showsDestinationPills = defaults.bool(forKey: Key.pills)
         // Only ever written by the picker, so it's there only if the user chose.
@@ -85,6 +100,11 @@ final class Preferences: ObservableObject {
         lockScreenMediaEnabled = defaults.bool(forKey: Key.lockScreen)
         showsHeadphonesInNotch = defaults.bool(forKey: Key.headphones)
         musicWingIndicator = defaults.string(forKey: Key.musicWingIndicator).flatMap(MusicWingIndicator.init) ?? .visualizer
+        prefersMusicApps = defaults.bool(forKey: Key.prefersMusicApps)
+        musicProviderOrder = MusicProvider.order(from: defaults.stringArray(forKey: Key.musicProviderOrder) ?? [])
+        disabledMusicProviders = Set((defaults.stringArray(forKey: Key.disabledMusicProviders) ?? [])
+            .compactMap(MusicProvider.init(rawValue:)))
+        showsOtherMedia = defaults.bool(forKey: Key.showsOtherMedia)
         disabledExtensions = Set(defaults.stringArray(forKey: Key.disabledExtensions) ?? [])
         hasCompletedOnboarding = defaults.bool(forKey: Key.onboarding)
         pageOrder = defaults.stringArray(forKey: Key.pageOrder) ?? []

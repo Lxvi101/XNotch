@@ -77,6 +77,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSBonjourServices</key><array><string>_xnotchlink._tcp</string></array>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>NSMicrophoneUsageDescription</key><string>Walkie records voice notes while you hold someone's face, and Lasso listens while you hold its key.</string>
+    <key>NSAppleEventsUsageDescription</key><string>XNotch shows what's playing in your music app and controls it from the notch.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Walkie and Lasso write down what you say as you talk, on this Mac.</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>XNotch shows your headphones when they connect, and receives files from your iPhone and iPad over Bluetooth when there's no Wi-Fi.</string>
     <key>CFBundleURLTypes</key>
@@ -118,7 +119,7 @@ if [[ "$CODE_SIGN_IDENTITY" != "-" ]]; then
     sign "$FRAMEWORK/Updater.app"
     sign "$APP/Contents/Frameworks/Sparkle.framework"
 fi
-# The app itself carries entitlements (the microphone, for Walkie and Lasso).
+# The app itself carries entitlements (the microphone, for Walkie and Lasso, and controlling music apps).
 codesign "${SIGN_FLAGS[@]}" --entitlements scripts/XNotch.entitlements "$APP" >/dev/null
 codesign --verify --deep --strict "$APP"
 echo "$APP"

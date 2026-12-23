@@ -6,5 +6,8 @@
          while its key is held. Under the hardened runtime the microphone
          stays silent without this. -->
     <key>com.apple.security.device.audio-input</key><true/>
+    <!-- Now Playing reads and controls Spotify and Music with AppleScript.
+         Under the hardened runtime macOS refuses without asking otherwise. -->
+    <key>com.apple.security.automation.apple-events</key><true/>
 </dict>
 </plist>

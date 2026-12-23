@@ -462,6 +462,29 @@ private struct MusicSections: View {
                     Text("AirPods, Beats and other Bluetooth headphones and speakers appear beside the camera for a moment, with their battery.")
                 }
             }
+            Section {
+                Toggle(isOn: $preferences.prefersMusicApps) {
+                    Text("Prefer your music apps")
+                    Text("The notch follows and controls your music, even when a video starts somewhere else. Off shows whatever played last.")
+                }
+                Toggle(isOn: $preferences.showsOtherMedia) {
+                    Text("Show other players when there's no music")
+                    Text("Videos, podcasts and anything else that plays.")
+                }
+                .disabled(!preferences.prefersMusicApps)
+            } header: {
+                Text("Music apps")
+            }
+            Section {
+                ReorderableRows(preferences.musicProviderOrder, onMove: moveProvider) { provider in
+                    MusicProviderRow(provider: provider, problem: media.sourceProblems[provider],
+                                     isOn: isEnabled(provider), onRetry: { media.retry(provider) })
+                }
+                .disabled(!preferences.prefersMusicApps)
+            } footer: {
+                Text("Drag to set the order. If two apps play at once, the higher one shows. macOS asks once per app before XNotch may control Spotify or Apple Music.")
+                    .foregroundStyle(.secondary)
+            }
             Section("Now Playing") {
                 if let track = media.track {
                     HStack(spacing: 12) {
@@ -482,9 +505,76 @@ private struct MusicSections: View {
         }
     }
 
+    private func moveProvider(_ provider: MusicProvider, to index: Int) {
+        var order = preferences.musicProviderOrder.filter { $0 != provider }
+        order.insert(provider, at: min(index, order.count))
+        preferences.musicProviderOrder = order
+    }
+
+    private func isEnabled(_ provider: MusicProvider) -> Binding<Bool> {
+        Binding(
+            get: { !preferences.disabledMusicProviders.contains(provider) },
+            set: { isOn in
+                if isOn {
+                    preferences.disabledMusicProviders.remove(provider)
+                } else {
+                    preferences.disabledMusicProviders.insert(provider)
+                }
+            }
+        )
+    }
+
     private func appName(_ bundleIdentifier: String) -> String {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return "" }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+    }
+}
+
+/// A music app in the priority list, with what keeps XNotch from controlling it.
+private struct MusicProviderRow: View {
+    let provider: MusicProvider
+    let problem: MusicSourceStatus?
+    @Binding var isOn: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.name)
+                if let detail {
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            if problem != nil {
+                Button(problem == .denied && provider != .youTubeMusic ? "Allow…" : "Try Again", action: resolve)
+            }
+            Toggle(provider.name, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+        }
+    }
+
+    private var detail: String? {
+        switch (problem, provider) {
+        case (.denied, .youTubeMusic): "Pear Desktop turned down XNotch's request."
+        case (.denied, _): "XNotch isn't allowed to control \(provider.name)."
+        case (.unreachable, _): "Turn on the API Server plugin in Pear Desktop."
+        case (_, .youTubeMusic): "Fully controlled in Pear Desktop. In a browser, a video can still take over."
+        default: nil
+        }
+    }
+
+    private func resolve() {
+        if problem == .denied, provider != .youTubeMusic,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+            NSWorkspace.shared.open(url)
+        }
+        onRetry()
     }
 }
 

@@ -34,15 +34,29 @@ struct NowPlayingTrack: Equatable {
     }
 }
 
-/// Now-playing state from the system media session, read through
+/// What the notch shows as playing: the user's music apps, read and controlled
+/// directly, and behind them the system media session. That one is read through
 /// mediaremote-adapter (macOS 15.4+ blocks direct MediaRemote reads for
-/// third-party apps) and controlled through MediaRemote commands.
+/// third-party apps) and controlled through MediaRemote commands, which always
+/// go to whichever app played last.
 @MainActor
 final class NowPlayingService: ObservableObject {
     @Published private(set) var track: NowPlayingTrack?
     @Published private(set) var artwork: NSImage?
     @Published private(set) var artworkGlow: NSImage?
     @Published private(set) var accent: Color = .white
+    /// Providers that can't be read directly right now, and why.
+    @Published private(set) var sourceProblems: [MusicProvider: MusicSourceStatus] = [:]
+
+    var settings = MusicSourceSettings() {
+        didSet { if settings != oldValue, isRunning { updateSources() } }
+    }
+
+    private var systemTrack: NowPlayingTrack?
+    private var systemArtwork: DecodedArtwork?
+    private var sources: [MusicProvider: MusicSource] = [:]
+    private var choice: MusicSourceChoice?
+    private var lastPlayed: MusicProvider?
 
     /// A sample older than this can't anchor a play/pause transition.
     private static let currentSampleWindow: TimeInterval = 2
@@ -55,6 +69,7 @@ final class NowPlayingService: ObservableObject {
         guard !isRunning else { return }
         isRunning = true
         launch()
+        updateSources()
     }
 
     /// Also clears the track, so nothing stale shows while it's off.
@@ -62,31 +77,103 @@ final class NowPlayingService: ObservableObject {
         isRunning = false
         process?.terminate()
         process = nil
-        track = nil
-        artwork = nil
-        artworkGlow = nil
-        accent = .white
+        systemTrack = nil
+        systemArtwork = nil
+        lastPlayed = nil
+        updateSources()
+    }
+
+    // MARK: Sources
+
+    /// Runs a source for each music app in use, and none while media is off.
+    private func updateSources() {
+        let wanted = isRunning && settings.prefersMusicApps ? settings.providers : []
+        for (provider, source) in sources where !wanted.contains(provider) {
+            sources[provider] = nil
+            source.onChange = nil
+            source.stop()
+        }
+        for provider in wanted where sources[provider] == nil {
+            let source = provider == .youTubeMusic ? YouTubeMusicSource() : ScriptedMusicSource(provider)
+            sources[provider] = source
+            source.onChange = { [weak self] in self?.present() }
+            source.start()
+        }
+        present()
+    }
+
+    /// Tries a source again after the user turned it down or set it up.
+    func retry(_ provider: MusicProvider) {
+        sources[provider]?.refresh(mayAsk: true)
+    }
+
+    /// Publishes the track and artwork of the source that counts now.
+    /// Assigned only on a change: each publish re-renders every notch.
+    private func present() {
+        let problems = sources.compactMapValues { $0.status == .ready ? nil : $0.status }
+        if problems != sourceProblems { sourceProblems = problems }
+
+        choice = MusicSourceChoice.pick(settings: settings, tracks: sources.compactMapValues(\.track),
+                                        system: systemTrack, lastPlayed: lastPlayed)
+        let shown: NowPlayingTrack?
+        let decoded: DecodedArtwork?
+        switch choice {
+        case .app(let provider):
+            shown = sources[provider]?.track
+            decoded = sources[provider]?.artwork
+            if shown?.isPlaying == true { lastPlayed = provider }
+        case .system(let provider):
+            shown = systemTrack
+            decoded = systemArtwork
+            if let provider, shown?.isPlaying == true { lastPlayed = provider }
+        case nil:
+            shown = nil
+            decoded = nil
+        }
+        if decoded?.image !== artwork {
+            artwork = decoded?.image
+            artworkGlow = decoded?.glow
+            accent = decoded.map { Color(nsColor: $0.accent) } ?? .white
+        }
+        if shown != track { track = shown }
+    }
+
+    /// The app to send commands to, or nil for the system session.
+    private var chosenSource: MusicSource? {
+        guard case .app(let provider) = choice else { return nil }
+        return sources[provider]
     }
 
     // MARK: Commands
 
     func togglePlayPause() {
-        guard var current = track else { return }
+        if let chosenSource { return chosenSource.perform(.togglePlayPause) }
+        guard track != nil, var current = systemTrack else { return }
         current.elapsed = current.position()
         current.anchor = Date()
         current.isPlaying.toggle()
-        track = current
+        systemTrack = current
+        present()
         MediaRemote.send(.togglePlayPause)
     }
 
-    func nextTrack() { MediaRemote.send(.nextTrack) }
-    func previousTrack() { MediaRemote.send(.previousTrack) }
+    func nextTrack() {
+        if let chosenSource { return chosenSource.perform(.next) }
+        MediaRemote.send(.nextTrack)
+    }
+
+    func previousTrack() {
+        if let chosenSource { return chosenSource.perform(.previous) }
+        MediaRemote.send(.previousTrack)
+    }
 
     func seek(to seconds: Double) {
-        guard var current = track else { return }
+        if let chosenSource { return chosenSource.perform(.seek(seconds)) }
+        guard track != nil, var current = systemTrack else { return }
         current.elapsed = seconds
         current.anchor = Date()
-        track = current
+        systemTrack = current
+        present()
         MediaRemote.setElapsedTime(seconds)
     }
 
@@ -149,7 +236,7 @@ final class NowPlayingService: ObservableObject {
         restartDelay = 1
         let payload = update.payload
         let diff = update.diff ?? false
-        let previous = track ?? NowPlayingTrack()
+        let previous = systemTrack ?? NowPlayingTrack()
         var next = NowPlayingTrack()
 
         next.title = payload.title ?? (diff ? previous.title : "")
@@ -196,22 +283,24 @@ final class NowPlayingService: ObservableObject {
             next.anchor = instant
         }
 
-        // Assigned only on a change: each publish re-renders every notch.
         switch change {
-        case .new(let decoded):
-            artwork = decoded.image
-            artworkGlow = decoded.glow
-            accent = Color(nsColor: decoded.accent)
-        case .cleared where artwork != nil:
-            artwork = nil
-            artworkGlow = nil
-            accent = .white
-        case .cleared, .unchanged:
-            break
+        case .new(let decoded): systemArtwork = decoded
+        case .cleared: systemArtwork = nil
+        case .unchanged: break
         }
+        systemTrack = next.title.isEmpty && !next.isPlaying ? nil : next
+        present()
+        nudgeSource()
+    }
 
-        let resolved: NowPlayingTrack? = next.title.isEmpty && !next.isPlaying ? nil : next
-        if resolved != track { track = resolved }
+    /// Music says nothing when the user seeks in it, but the system session
+    /// does. It's also the first sign of an app XNotch hasn't been allowed to read.
+    private func nudgeSource() {
+        guard let systemTrack, let source = sources.values.first(where: { $0.provider.bundleIdentifier == systemTrack.bundleIdentifier })
+        else { return }
+        if let known = source.track, known.identity == systemTrack.identity, known.isPlaying == systemTrack.isPlaying,
+           abs(known.position() - systemTrack.position()) < 1.5 { return }
+        source.refresh(mayAsk: systemTrack.isPlaying && source.status == .ready)
     }
 }
 

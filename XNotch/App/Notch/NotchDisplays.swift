@@ -34,6 +34,13 @@ final class NotchServices {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateMedia() }
             .store(in: &cancellables)
+        preferences.$prefersMusicApps
+            .combineLatest(preferences.$musicProviderOrder, preferences.$disabledMusicProviders, preferences.$showsOtherMedia)
+            .sink { [weak self] prefers, order, disabled, others in
+                self?.media.settings = MusicSourceSettings(
+                    prefersMusicApps: prefers, providers: order.filter { !disabled.contains($0) }, showsOtherMedia: others)
+            }
+            .store(in: &cancellables)
     }
 
     private var wantsMedia: Bool { preferences.showsMediaInNotch || preferences.lockScreenMediaEnabled }
