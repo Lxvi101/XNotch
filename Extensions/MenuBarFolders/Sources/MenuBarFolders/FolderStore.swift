@@ -84,6 +84,9 @@ final class FolderStore {
     /// Saved membership survives an app quitting. Only a live window can
     /// supply an icon in the drawer, including one parked by our divider.
     private(set) var presentIDs: Set<String> = []
+    /// Filed icons whose app is running but that macOS left off a full bar.
+    /// Their folder looks empty without having lost anything.
+    private(set) var crowdedOutIDs: Set<String> = []
 
     @discardableResult
     func updatePresence(_ items: [BarItem], parked: [CGWindowID: String]) -> Bool {
@@ -91,12 +94,19 @@ final class FolderStore {
         let ids = Set(items.filter { item in
             item.isMovable && (item.isVisibleOnBar || (filed.contains(item.id) && parked[item.windowID] == item.id))
         }.map(\.id))
+        let crowdedOut = Set(items.map(\.id)).intersection(filed).subtracting(ids)
+        if crowdedOut != crowdedOutIDs { crowdedOutIDs = crowdedOut }
         guard ids != presentIDs else { return false }
         presentIDs = ids
         return true
     }
 
     func isPresent(_ item: FiledItem) -> Bool { presentIDs.contains(item.id) }
+
+    /// Whether the folder has icons that would show if the bar had room.
+    func isCrowdedOut(_ id: UUID) -> Bool {
+        folder(id)?.items.contains { crowdedOutIDs.contains($0.id) } == true
+    }
 
     /// The folder as the drawer shows it: only the icons in the bar now.
     func shownFolder(_ id: UUID) -> BarFolder? {

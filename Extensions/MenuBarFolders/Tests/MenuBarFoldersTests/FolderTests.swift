@@ -45,6 +45,15 @@ final class FolderTests: XCTestCase {
         XCTAssertEqual(store.filedIDs, [first.id, second.id])
         store.updatePresence([item(55, "First", x: 90)], parked: [:])
         XCTAssertEqual(store.shownFolder(id)?.items.map(\.id), [first.id])
+        XCTAssertFalse(store.isCrowdedOut(id))
+
+        // Off the bar with no divider: macOS ran out of room, nothing is lost.
+        store.updatePresence([item(55, "First", x: 90, onScreen: false)], parked: [:])
+        XCTAssertEqual(store.shownFolder(id)?.items.count, 0)
+        XCTAssertTrue(store.isCrowdedOut(id))
+        XCTAssertFalse(store.isCrowdedOut(FolderStore.hiddenID))
+        store.updatePresence([], parked: [:])
+        XCTAssertFalse(store.isCrowdedOut(id))
     }
 
     func testDividerRequiresVerifiedPlacementAndAnAccessibleFolder() throws {

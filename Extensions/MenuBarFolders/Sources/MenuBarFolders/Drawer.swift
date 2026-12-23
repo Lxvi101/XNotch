@@ -477,7 +477,8 @@ struct DrawerView: View {
             if let folder {
                 // Plain values, not the model: the panel's hosting view drew
                 // this once and never again when it read the model.
-                DrawerContent(folder: folder, isOpen: open, hovered: model.hovered, store: store,
+                DrawerContent(folder: folder, isCrowdedOut: store.isCrowdedOut(folder.id), isOpen: open,
+                              hovered: model.hovered, store: store,
                               isDropTarget: model.isDropTarget, draggingID: model.draggingID,
                               dragOffset: model.dragOffset, draggedOut: model.draggedOut, actions: actions)
                     .padding(.horizontal, DrawerModel.shoulder + DrawerModel.padding)
@@ -493,6 +494,7 @@ struct DrawerView: View {
 
 private struct DrawerContent: View {
     let folder: BarFolder
+    let isCrowdedOut: Bool
     let isOpen: Bool
     let hovered: String?
     let store: FolderStore
@@ -558,7 +560,8 @@ private struct DrawerContent: View {
         if isDropTarget { return "Drop in “\(folder.name)”" }
         if draggedOut { return "Drop on the menu bar to take out" }
         if let hovered, let item = folder.items.first(where: { $0.id == hovered }) { return item.name }
-        return folder.items.isEmpty ? "⌘-drag icons here" : folder.name
+        guard folder.items.isEmpty else { return folder.name }
+        return isCrowdedOut ? "Menu bar is full" : "⌘-drag icons here"
     }
 
     private func stagger(_ index: Int, of count: Int) -> Double {
