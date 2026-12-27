@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import AIUsage
 
@@ -99,6 +100,41 @@ final class BentoLayoutTests: XCTestCase {
 }
 
 final class AntigravityTests: XCTestCase {
+    func testT3ProfilesReadFromAPrivateCopyOfTheirSignIn() async throws {
+        let root = temporaryDirectory()
+        let instance: (Bool, String) -> [String: Any] = { ["driver": "antigravity", "enabled": $0, "usageAccess": $1] }
+        let settings = ["providerInstances": ["on": instance(true, "allowed"), "off": instance(false, "allowed"),
+                                              "denied": instance(true, "denied"), "signedOut": instance(true, "allowed")]]
+        try JSONSerialization.data(withJSONObject: settings).write(to: root.appendingPathComponent("settings.json"))
+        func folder(_ key: String) -> URL {
+            let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+            return root.appendingPathComponent("providers/antigravity/\(hash)")
+        }
+        let name = "antigravity-oauth-token"
+        for key in ["on", "off", "denied"] {
+            let acp = folder(key).appendingPathComponent("antigravity-acp")
+            try FileManager.default.createDirectory(at: acp, withIntermediateDirectories: true)
+            try Data("original".utf8).write(to: acp.appendingPathComponent(name))
+        }
+        // The home T3 Code used to keep signed in; on its own it no longer counts.
+        try FileManager.default.createDirectory(at: folder("signedOut").appendingPathComponent("usage-home"),
+                                                withIntermediateDirectories: true)
+
+        let profiles = try AntigravityUsageProvider.profiles(root: root)
+        XCTAssertEqual(profiles.map(\.path), [folder("on").path])
+        let source = folder("on").appendingPathComponent("antigravity-acp/" + name)
+        let home = try await AntigravityUsageProvider.withTemporaryHome(profile: folder("on")) { home in
+            let copy = home.appendingPathComponent(".gemini/antigravity-cli/" + name)
+            XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "original")
+            let mode = try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? Int
+            XCTAssertEqual(mode, 0o600)
+            try Data("refreshed".utf8).write(to: copy)
+            return home
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.path))
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "original")
+    }
+
     private let summary = """
     {"groups": [
       {"displayName": "Gemini Models", "buckets": [

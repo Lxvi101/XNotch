@@ -5,12 +5,13 @@ public enum UsageCommand {
     public enum Failure: Error { case unavailable }
 
     public static func run(_ path: String, _ arguments: [String], home: URL? = nil,
-                           input: Data? = nil, timeout: Double = 25) async throws -> Data {
+                           environment: [String: String] = [:], input: Data? = nil, timeout: Double = 25) async throws -> Data {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = arguments
         if let home {
             task.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"]
+                .merging(environment) { $1 }
         }
         let output = Pipe(), stdin = Pipe()
         task.standardInput = input == nil ? FileHandle.nullDevice : stdin.fileHandleForReading

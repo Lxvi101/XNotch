@@ -12,7 +12,8 @@ final class AntigravityUsageProvider: UsageProvider {
     let id = AIProviderID.antigravity
     let source: @Sendable () -> AntigravitySource
 
-    static func profileHomes(root: URL) throws -> [URL] {
+    /// The folders of the T3 Code profiles that are enabled, allow usage and are signed in.
+    static func profiles(root: URL) throws -> [URL] {
         let data = try Data(contentsOf: root.appendingPathComponent("settings.json"))
         let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let instances = settings?["providerInstances"] as? [String: [String: Any]] ?? [:]
@@ -20,17 +21,60 @@ final class AntigravityUsageProvider: UsageProvider {
             guard let profile = instances[key], profile["driver"] as? String == "antigravity",
                   profile["enabled"] as? Bool == true, profile["usageAccess"] as? String == "allowed" else { return nil }
             let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-            let home = root.appendingPathComponent("providers/antigravity/\(hash)/usage-home")
-            return FileManager.default.fileExists(atPath: home.path) ? home : nil
+            let folder = root.appendingPathComponent("providers/antigravity/\(hash)")
+            return tokenFiles(profile: folder) == nil ? nil : folder
+        }
+    }
+
+    /// The sign-in T3 Code keeps for a profile. A session marker means the newer unified login is in use.
+    private static func tokenFiles(profile: URL) -> (token: URL, session: URL?)? {
+        let folder = profile.appendingPathComponent("antigravity-acp")
+        let session = folder.appendingPathComponent("antigravity-oauth-token-unified-session")
+        let unified = FileManager.default.fileExists(atPath: session.path)
+        let token = folder.appendingPathComponent(unified ? "antigravity-oauth-token-unified" : "antigravity-oauth-token")
+        guard FileManager.default.fileExists(atPath: token.path) else { return nil }
+        return (token, unified ? session : nil)
+    }
+
+    /// Runs `body` with a private home holding a copy of the profile's sign-in, the way T3 Code reads usage itself.
+    /// The CLI may refresh the copy; T3 Code's own files are never written. The copy is gone when `body` returns.
+    static func withTemporaryHome<T>(profile: URL, _ body: (URL) async throws -> T) async throws -> T {
+        guard let files = tokenFiles(profile: profile) else {
+            throw ProviderFailure(.notConnected, "Sign in to Antigravity in T3 Code.")
+        }
+        let manager = FileManager.default
+        let home = manager.temporaryDirectory.appendingPathComponent("xnotch-agy-\(UUID().uuidString)")
+        defer { try? manager.removeItem(at: home) }
+        let folder = home.appendingPathComponent(".gemini/antigravity-cli")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for file in [files.token, files.session].compactMap({ $0 }) {
+            let copy = folder.appendingPathComponent(file.lastPathComponent)
+            try manager.copyItem(at: file, to: copy)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
+        }
+        return try await body(home)
+    }
+
+    /// Reads the sign-in from the home folder instead of the Keychain, and never opens a browser or updates itself.
+    private static let profileEnvironment = [
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1", "AGY_ACP_FORCE_FILE_STORAGE": "1",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0"
+    ]
+
+    private static func read(_ executable: String, home: URL, mode: AntigravitySource) async throws -> Data {
+        let arguments = ["usage", "--json"]
+        guard mode == .t3 else { return try await UsageCommand.run(executable, arguments, home: home) }
+        return try await withTemporaryHome(profile: home) {
+            try await UsageCommand.run(executable, arguments, home: $0, environment: profileEnvironment)
         }
     }
 
     func fetch(_ context: FetchContext) async throws -> ProviderUsageSnapshot {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let mode = source()
-        let profiles = mode == .cli ? [home] : (try? Self.profileHomes(root: home.appendingPathComponent(".t3/userdata"))) ?? []
+        let profiles = mode == .cli ? [home] : (try? Self.profiles(root: home.appendingPathComponent(".t3/userdata"))) ?? []
         guard !profiles.isEmpty else {
-            throw ProviderFailure(.notConnected, "Enable usage for an Antigravity profile in T3 Code, or select the default CLI.")
+            throw ProviderFailure(.notConnected, "Sign in to Antigravity in T3 Code and allow usage there, or select the default CLI.")
         }
         let paths = [home.path + "/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
         guard let executable = paths.first(where: FileManager.default.isExecutableFile) else {
@@ -43,7 +87,7 @@ final class AntigravityUsageProvider: UsageProvider {
             let key = Hashing.key("agy", mode.rawValue, profile.path)
             keys.append(key)
             let label = "Account \(index + 1)"
-            let data = try? await UsageCommand.run(executable, ["usage", "--json"], home: profile)
+            let data = try? await Self.read(executable, home: profile, mode: mode)
             let groups = data.map(Self.parseGroups) ?? []
             let reading = Self.snapshot(groups: groups, accountKey: key, fingerprint: nil, planLabel: nil,
                                         accountLabel: nil, now: context.now)

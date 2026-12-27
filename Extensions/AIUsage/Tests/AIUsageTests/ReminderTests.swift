@@ -106,5 +106,6 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(reading.source, .t3Profiles)
         XCTAssertFalse(reading.coreWindows.isEmpty)
         XCTAssertTrue(reading.coreWindows.allSatisfy { $0.displayUsed != nil })
+        XCTAssertFalse(reading.windows.contains { $0.detail == "No reading" }, "Every profile should be read")
     }
 }
